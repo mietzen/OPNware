@@ -97,7 +97,7 @@ homer_start()
 {
     echo -n "Starting ${name}... "
     /usr/bin/su -m "${homer_user}" -c \
-        "export NO_COLOR=1 TERM=dumb; ${homer_caddy} start ${homer_flags} --pidfile ${homer_pidfile}" \
+        "env NO_COLOR=1 TERM=dumb ${homer_caddy} start ${homer_flags} --pidfile ${homer_pidfile}" \
         >> "${homer_logfile}" 2>&1
     if [ -f "${homer_pidfile}" ] && /bin/kill -0 "$(/bin/cat "${homer_pidfile}" 2>/dev/null)" 2>/dev/null; then
         echo "done."
