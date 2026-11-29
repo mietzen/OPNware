@@ -432,13 +432,18 @@ def _build_syslog_ng_conf(cfg):
             "",
         ])
 
+        # Follow the per-module latest.log symlink OPNsense core maintains via
+        # /usr/local/opnsense/scripts/syslog/log_archive (cron 1 * * * *). A plain
+        # file() source tracks the symlink across daily rotation; wildcard-file()
+        # instead kqueue-monitors the whole directory and stats entries like
+        # latest.log without joining base-dir(), producing spurious
+        # "Error invoking g_stat() ... filename='latest.log'" noise on syslog-ng 4.12 (#471).
         for mod in _discover_plugin_modules():
             src_name = f"s_logwatch_mod_{mod.replace('-', '_')}"
             lines.extend([
                 f"source {src_name} {{",
-                "    wildcard-file(",
-                f'        base-dir("/var/log/{mod}")',
-                f'        filename-pattern("{mod}_*.log")',
+                "    file(",
+                f'        "/var/log/{mod}/latest.log"',
                 "        flags(syslog-protocol)",
                 "        follow-freq(1)",
                 "    );",
