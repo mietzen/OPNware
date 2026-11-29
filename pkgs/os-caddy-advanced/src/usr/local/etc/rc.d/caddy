@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # PROVIDE: caddy
-# REQUIRE: LOGIN DAEMON NETWORKING
+# REQUIRE: LOGIN DAEMON NETWORKING syslogd
 # KEYWORD: shutdown
 #
 # OPNware os-caddy-advanced — rc wrapper for the Caddy web server.

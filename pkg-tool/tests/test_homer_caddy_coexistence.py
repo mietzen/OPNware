@@ -175,7 +175,7 @@ def test_package_versions_bumped():
     assert str(homer_spec["pkg_manifest"]["version"]).startswith("0.5.13")
 
     caddy_spec = yaml.safe_load(CADDY_CONFIG.read_text())
-    assert caddy_spec["pkg_manifest"]["version"] == "0.8.21"
+    assert caddy_spec["pkg_manifest"]["version"] == "0.8.22"
 
 
 def test_homer_access_logging_configuration():
