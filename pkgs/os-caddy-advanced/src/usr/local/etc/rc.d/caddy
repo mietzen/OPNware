@@ -190,10 +190,18 @@ caddy_start()
 caddy_prestop()
 {
     local result
+    local _admin_addr="${caddy_admin%|*}"
+    local _addr_flag=""
+    if [ -n "${_admin_addr}" ]; then
+        _addr_flag="--address ${_admin_addr}"
+    fi
 
     echo -n "Stopping caddy... "
 
-    result="$(caddy_execute stop ${caddy_flags} 2>&1)"
+    # The stop subcommand takes no config flags and needs the admin endpoint
+    # address (like caddy_reload); without it, it dials the default
+    # 127.0.0.1:2019 and the pidfile fallback below has to catch it.
+    result="$(caddy_execute stop ${_addr_flag} 2>&1)"
     if [ ${?} -eq 0 ]; then
         echo "done"
         exit 0

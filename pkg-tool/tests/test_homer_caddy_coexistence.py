@@ -175,7 +175,7 @@ def test_package_versions_bumped():
     assert str(homer_spec["pkg_manifest"]["version"]).startswith("0.5.13")
 
     caddy_spec = yaml.safe_load(CADDY_CONFIG.read_text())
-    assert caddy_spec["pkg_manifest"]["version"] == "0.8.23"
+    assert caddy_spec["pkg_manifest"]["version"] == "0.8.24"
 
 
 def test_homer_access_logging_configuration():
@@ -207,6 +207,15 @@ def test_caddy_rcd_precmd_stops_homer():
     assert "/usr/local/etc/rc.d/homer" in src
     assert "service homer onestop" in src
     assert "/usr/local/etc/os-homer/Caddyfile" in src
+
+
+def test_caddy_rcd_prestop_uses_admin_address():
+    # The stop subcommand takes no --config/--adapter flags and needs the
+    # admin endpoint address; otherwise stop/restart silently fails.
+    src = CADDY_RCD.read_text()
+    assert "caddy_execute stop ${_addr_flag}" in src
+    assert '_admin_addr="${caddy_admin%|*}"' in src
+    assert "caddy_execute stop ${caddy_flags}" not in src
 
 
 def test_caddy_homer_trigger_bidirectional():
