@@ -247,6 +247,26 @@ def test_syslog_ng_conf_has_unique_persist_names(monkeypatch):
     assert 'persist-name("logwatch_net_tcp_1")' in text
 
 
+def test_syslog_ng_conf_module_sources_follow_latest_log_symlink(monkeypatch):
+    cfg = core.PluginConfig(enabled=True, enable_udp=False, enable_tcp=False, capture_local=True)
+    monkeypatch.setattr(ly_manage, "_discover_plugin_modules", lambda: ["homer", "os-docker"])
+    text = ly_manage._build_syslog_ng_conf(cfg)
+
+    # Plain file() sources on the core-maintained latest.log symlink (#471),
+    # never wildcard-file() directory monitors.
+    assert "wildcard-file" not in text
+    assert '"/var/log/homer/latest.log"' in text
+    assert '"/var/log/os-docker/latest.log"' in text
+    assert "flags(syslog-protocol)" in text
+    assert "follow-freq(1)" in text
+
+    # Source naming scheme and log {} wiring stay unchanged.
+    assert "source s_logwatch_mod_homer {" in text
+    assert "source s_logwatch_mod_os_docker {" in text
+    assert "log { source(s_logwatch_mod_homer); destination(d_logwatch_local); };" in text
+    assert "log { source(s_logwatch_mod_os_docker); destination(d_logwatch_local); };" in text
+
+
 def test_prune_logs_zero_deleted_does_not_lock_db(tmp_path):
     db_file = str(tmp_path / "logwatch.db")
     conn_ticker = core.open_db(db_file)
