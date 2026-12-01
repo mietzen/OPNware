@@ -62,7 +62,7 @@ jobs:
         run: pip install "file://${GITHUB_WORKSPACE}/repo/pkg-tool"
 
       - name: Setup GO
-        uses: actions/setup-go@v7.0.0
+        uses: actions/setup-go@v7.1.0
         if: ${{ matrix.go }}
         with:
           go-version: ${{ matrix.go }}
