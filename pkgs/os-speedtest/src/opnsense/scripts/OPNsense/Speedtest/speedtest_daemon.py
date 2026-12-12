@@ -72,7 +72,8 @@ class SpeedtestDaemon:
         dl = f"{row['download_mbps']:.2f}" if row["download_mbps"] is not None else "?"
         ul = f"{row['upload_mbps']:.2f}" if row["upload_mbps"] is not None else "?"
         lat = f"{row['latency_ms']:.1f}" if row["latency_ms"] is not None else "?"
-        loss = f"{row['packet_loss_pct']:.2f}" if row["packet_loss_pct"] is not None else "?"
+        # packet loss is measured via ICMP ping, not the speedtest PLOSS value
+        loss = f"{row['ping_loss_pct']:.2f}" if row.get("ping_loss_pct") is not None else "?"
         srv = row["server_name"] or "auto"
         srv_id = row.get("server_id") or "?"
         self._log(
