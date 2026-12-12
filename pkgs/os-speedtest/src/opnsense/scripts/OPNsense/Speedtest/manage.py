@@ -130,10 +130,14 @@ def _cmd_test_now(argv):
     try:
         # Same flock as the daemon: a manual test never overlaps a scheduled run.
         # run_speedtest validates + detects the configured binary (speedtest-go
-        # or Ookla) and parses whichever schema it emits.
+        # or Ookla) and parses whichever schema it emits. On failure no row is
+        # inserted; rate-limited failures are flagged in the result JSON.
         row = core.run_speedtest(cfg)
     except Exception as exc:
-        _emit_result("test-now", {"status": "error", "message": str(exc)}, request_id=request_id)
+        payload = {"status": "error", "message": str(exc)}
+        if getattr(exc, "rate_limited", False):
+            payload["rate_limited"] = True
+        _emit_result("test-now", payload, request_id=request_id)
         return
 
     conn = core.db_connect()

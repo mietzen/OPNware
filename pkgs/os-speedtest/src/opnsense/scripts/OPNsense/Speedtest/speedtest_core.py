@@ -122,6 +122,18 @@ CREATE INDEX IF NOT EXISTS idx_metrics_ts ON metrics(ts);
 """
 
 
+class SpeedtestError(RuntimeError):
+    """A speedtest run failure.
+
+    rate_limited=True when the CLI hit a provider-side rate limit
+    (Ookla exit code 173 / "Limit reached" / "Too many requests").
+    """
+
+    def __init__(self, message, rate_limited=False):
+        super().__init__(message)
+        self.rate_limited = bool(rate_limited)
+
+
 @dataclass
 class PluginConfig:
     enabled: bool = True
@@ -244,17 +256,32 @@ def validate_binary(path):
 def detect_binary(binary, cfg=None, force=False):
     """Detect kind/version of the configured binary and cache the result.
 
-    Returns {"path", "kind" ("speedtest-go"|"ookla"), "version", "accept_flags"}.
-    The cache (/var/db/os-speedtest/binary_info.json, mode 0600, includes the
-    path) is reused until the configured path changes or force=True.
+    Returns {"path", "kind" ("speedtest-go"|"ookla"), "version", "accept_flags",
+    "mtime", "size"}.
+    The cache (/var/db/os-speedtest/binary_info.json, mode 0600) is reused
+    only while path AND st_mtime AND st_size all match — a replaced binary
+    (e.g. pkg upgrade) or a cache written by an older plugin version (no
+    mtime/size keys) triggers re-detection. force=True always re-detects.
     Raises RuntimeError when the binary fails validation (A2 reviewer fix) —
     the message lands in the daemon log / test-now result.
     """
     validate_binary(binary)
     fmt = getattr(cfg, "binary_format", "auto") if cfg is not None else "auto"
 
+    try:
+        st = os.stat(binary)
+        mtime, size = st.st_mtime, st.st_size
+    except OSError:
+        mtime, size = None, None
+
     cached = None if force else _read_binary_info()
-    if cached and cached.get("path") == binary and cached.get("kind"):
+    if (
+        cached
+        and cached.get("path") == binary
+        and cached.get("kind")
+        and cached.get("mtime") == mtime
+        and cached.get("size") == size
+    ):
         return cached
 
     version_out = ""
@@ -305,6 +332,8 @@ def detect_binary(binary, cfg=None, force=False):
         "kind": kind,
         "version": version,
         "accept_flags": bool(accept_flags),
+        "mtime": mtime,
+        "size": size,
     }
     _write_binary_info(info)
     return info
@@ -614,9 +643,22 @@ def run_speedtest(cfg, lock_path=None):
 
         if proc.returncode != 0:
             err = proc.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"speedtest exited with code {proc.returncode}: {err[:300]}")
+            out_text = ((proc.stdout or b"") + b"\n" + (proc.stderr or b"")).decode("utf-8", errors="replace")
+            # Ookla CLI exits 173 ("Limit reached: Too many requests") when run
+            # too often; speedtest-go has no CLI-side limit.
+            rate_limited = (
+                proc.returncode == 173
+                or "Limit reached" in out_text
+                or "Too many requests" in out_text
+            )
+            raise SpeedtestError(
+                f"speedtest exited with code {proc.returncode}: {err[:300]}",
+                rate_limited=rate_limited,
+            )
 
-        # speedtest result + optional ICMP ping, merged into one row
+        # speedtest result + optional ICMP ping, merged into one row.
+        # If the speedtest binary failed we never get here — no row is
+        # inserted at all (ping-only rows are NOT stored; DL/UL are primary).
         return finalize_row(parse_result_json(proc.stdout), cfg)
     finally:
         try:

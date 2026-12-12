@@ -52,7 +52,13 @@ class SpeedtestDaemon:
         try:
             row = core.run_speedtest(cfg)
         except Exception as exc:
-            self._log("error", f"speedtest run failed: {exc}")
+            if getattr(exc, "rate_limited", False):
+                # Ookla exit 173 "Limit reached: Too many requests" — skip this
+                # measurement entirely (no row is stored; ping-only rows are
+                # not a thing — DL/UL are the primary metrics).
+                self._log("warn", f"speedtest rate-limited (exit 173), skipping this measurement: {exc}")
+            else:
+                self._log("error", f"speedtest run failed: {exc}")
             return None
 
         conn = core.db_connect()

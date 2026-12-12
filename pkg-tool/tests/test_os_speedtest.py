@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import re
 import sys
 import time
@@ -884,4 +885,198 @@ def test_stats_includes_ping_aggregates(tmp_path):
     q = core.query(conn)
     assert q["rows"][0]["ping_avg_ms"] is not None
     assert "ping_loss_pct" in q["rows"][0]
+    conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Stale binary cache (mtime/size keyed) + rate-limit visibility
+# ---------------------------------------------------------------------------
+
+
+def test_detect_binary_cache_invalidated_on_mtime_or_size_change(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    bin_path = _make_exec(tmp_path / "speedtest")
+
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _fake_run_factory("Speedtest by Ookla 1.2.0.84\n", "--accept-license"),
+    )
+    info = core.detect_binary(bin_path)
+
+    # cache now carries the binary's stat identity
+    cache_file = tmp_path / "binary_info.json"
+    data = json.loads(cache_file.read_text())
+    st = os.stat(bin_path)
+    assert data["path"] == bin_path
+    assert data["mtime"] == st.st_mtime
+    assert data["size"] == st.st_size
+
+    # same path+mtime+size -> cache hit, no subprocess calls
+    calls = {"n": 0}
+
+    def counting_run(*a, **k):
+        calls["n"] += 1
+        return _FakeProc()
+
+    monkeypatch.setattr(core.subprocess, "run", counting_run)
+    assert core.detect_binary(bin_path) == info
+    assert calls["n"] == 0
+
+    # mismatched mtime -> re-detection
+    data["mtime"] = data["mtime"] + 1.5
+    cache_file.write_text(json.dumps(data))
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _fake_run_factory("Speedtest by Ookla 1.2.0.85\n", "--accept-license"),
+    )
+    info2 = core.detect_binary(bin_path)
+    assert info2["version"].startswith("Speedtest by Ookla 1.2.0.85")
+
+    # mismatched size -> re-detection as well
+    data2 = json.loads(cache_file.read_text())
+    data2["size"] = data2["size"] + 999
+    cache_file.write_text(json.dumps(data2))
+    calls["n"] = 0
+    monkeypatch.setattr(core.subprocess, "run", counting_run)
+    core.detect_binary(bin_path)
+    assert calls["n"] > 0
+
+    # legacy cache without mtime/size keys -> re-detection
+    data3 = json.loads(cache_file.read_text())
+    data3.pop("mtime", None)
+    data3.pop("size", None)
+    cache_file.write_text(json.dumps(data3))
+    calls["n"] = 0
+    core.detect_binary(bin_path)
+    assert calls["n"] > 0
+
+
+def _measurement_run_factory(meas_stdout="", meas_stderr="", meas_rc=0):
+    """Fake subprocess.run routing detect_binary calls vs the measurement cmd.
+
+    Note: the Ookla measurement cmd itself contains --accept-license (when the
+    probe succeeded), so routing must check --help / probe (--version +
+    --accept-license) / --version BEFORE falling through to the measurement.
+    """
+    def fake_run(cmd, capture_output=False, text=False, timeout=None, **kwargs):
+        if "--help" in cmd:
+            return _FakeProc(stdout="--format=json --progress=no")
+        if "--version" in cmd and "--accept-license" in cmd:
+            return _FakeProc(stdout="", returncode=0)  # accept-flags probe
+        if "--version" in cmd:
+            return _FakeProc(stdout="Speedtest by Ookla 1.2.0.84\n")
+        # measurement runs without text=True -> real subprocess returns bytes
+        return _FakeProc(
+            stdout=meas_stdout.encode() if isinstance(meas_stdout, str) else meas_stdout,
+            stderr=meas_stderr.encode() if isinstance(meas_stderr, str) else meas_stderr,
+            returncode=meas_rc,
+        )
+    return fake_run
+
+
+def test_run_speedtest_detects_rate_limit_exit_173(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    bin_path = _make_exec(tmp_path / "speedtest")
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _measurement_run_factory(meas_stderr="Limit reached: Too many requests\n", meas_rc=173),
+    )
+    ping_calls = {"n": 0}
+
+    def fake_ping(*a, **k):
+        ping_calls["n"] += 1
+        return {"ping_avg_ms": 1.0, "ping_min_ms": 1.0, "ping_max_ms": 1.0, "ping_loss_pct": 0.0}
+
+    monkeypatch.setattr(core, "run_ping", fake_ping)
+    cfg = core.PluginConfig(binary=bin_path, ping_enabled=True)
+
+    with pytest.raises(core.SpeedtestError) as excinfo:
+        core.run_speedtest(cfg, lock_path=str(tmp_path / "test.lock"))
+    assert excinfo.value.rate_limited is True
+    assert "173" in str(excinfo.value)
+    assert "Limit reached" in str(excinfo.value)
+    # speedtest failed -> ping never ran -> no row can be built (no ping-only rows)
+    assert ping_calls["n"] == 0
+
+
+def test_run_speedtest_rate_limit_by_text_and_plain_failure(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    bin_path = _make_exec(tmp_path / "speedtest")
+    cfg = core.PluginConfig(binary=bin_path)
+    lock = str(tmp_path / "test.lock")
+
+    # "Too many requests" text with a non-173 exit code still counts
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _measurement_run_factory(meas_stderr="error: Too many requests, slow down\n", meas_rc=1),
+    )
+    with pytest.raises(core.SpeedtestError) as e1:
+        core.run_speedtest(cfg, lock_path=lock)
+    assert e1.value.rate_limited is True
+
+    # "Limit reached" in stdout (not stderr) counts too
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _measurement_run_factory(meas_stdout="Limit reached\n", meas_rc=429),
+    )
+    with pytest.raises(core.SpeedtestError) as e2:
+        core.run_speedtest(cfg, lock_path=lock)
+    assert e2.value.rate_limited is True
+
+    # ordinary failure -> rate_limited False
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _measurement_run_factory(meas_stderr="boom\n", meas_rc=1),
+    )
+    with pytest.raises(core.SpeedtestError) as e3:
+        core.run_speedtest(cfg, lock_path=lock)
+    assert e3.value.rate_limited is False
+
+
+def test_manage_test_now_surfaces_rate_limited_and_stores_no_row(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+
+    def boom(cfg, lock_path=None):
+        raise core.SpeedtestError(
+            "speedtest exited with code 173: Limit reached: Too many requests", rate_limited=True
+        )
+
+    monkeypatch.setattr(core, "run_speedtest", boom)
+    nonce = "123e4567-e89b-42d3-a456-426614174000"
+    st_manage._cmd_test_now(["--req", nonce])
+
+    data = json.loads((tmp_path / "test-now_result.json").read_text())
+    assert data["cmd"] == "test-now"
+    assert data["status"] == "error"
+    assert data["rate_limited"] is True
+    assert data["request_id"] == nonce
+    assert "Limit reached" in data["message"]
+
+    # failure path inserts no row
+    conn = core.db_connect()
+    assert conn.execute("SELECT COUNT(*) FROM metrics").fetchone()[0] == 0
+    conn.close()
+
+
+def test_daemon_logs_warn_on_rate_limit_and_stores_no_row(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+
+    daemon_mod = _load_module("os_speedtest_daemon", SCRIPTS_DIR / "speedtest_daemon.py")
+
+    def boom(cfg, lock_path=None):
+        raise core.SpeedtestError(
+            "speedtest exited with code 173: Limit reached: Too many requests", rate_limited=True
+        )
+
+    monkeypatch.setattr(core, "run_speedtest", boom)
+    d = daemon_mod.SpeedtestDaemon()
+    assert d.run_once() is None
+    out = capsys.readouterr().out
+    assert "[warn]" in out
+    assert "speedtest rate-limited (exit 173), skipping this measurement" in out
+
+    conn = core.db_connect()
+    assert conn.execute("SELECT COUNT(*) FROM metrics").fetchone()[0] == 0
     conn.close()
