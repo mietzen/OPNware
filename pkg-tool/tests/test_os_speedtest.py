@@ -452,8 +452,16 @@ class _FakeProc:
         self.returncode = returncode
 
 
-def _fake_run_factory(version_out, help_out):
+def _fake_run_factory(version_out, help_out, probe_rc=1):
+    """Fake subprocess.run for detect_binary.
+
+    The accept-flags probe command [bin, --accept-license, --accept-gdpr,
+    --version] contains "--version", so it must be matched FIRST and routed
+    to probe_rc; plain --version/--help get the canned outputs.
+    """
     def fake_run(cmd, capture_output=False, text=False, timeout=None, **kwargs):
+        if "--accept-license" in cmd:
+            return _FakeProc(stdout="", returncode=probe_rc)
         if "--version" in cmd:
             return _FakeProc(stdout=version_out)
         if "--help" in cmd:
@@ -509,6 +517,70 @@ def test_detect_binary_classification_and_cache(monkeypatch, tmp_path):
     cfg = core.PluginConfig(binary=bin2, binary_format="ookla")
     info3 = core.detect_binary(bin2, cfg, force=True)
     assert info3["kind"] == "ookla"
+
+
+def test_detect_binary_accept_flags_probe(monkeypatch, tmp_path):
+    """VM finding: Ookla 1.2.0.84 hides --accept-license from --help.
+
+    accept_flags = ('accept-license' in help) OR (probe exits 0).
+    """
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    bin_path = _make_exec(tmp_path / "speedtest")
+
+    # 1. help mentions accept-license -> True, no probe needed (probe would fail)
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _fake_run_factory("Speedtest by Ookla 1.2.0.84\n", "--accept-license  Accept the license", probe_rc=1),
+    )
+    assert core.detect_binary(bin_path, force=True)["accept_flags"] is True
+
+    # 2. help hides the flag (hidden flag), probe [bin --accept-license
+    #    --accept-gdpr --version] exits 0 -> True
+    seen = []
+
+    def recording_run(cmd, **kwargs):
+        seen.append(list(cmd))
+        return _fake_run_factory("Speedtest by Ookla 1.2.0.84\n", "--format=json --progress=no", probe_rc=0)(cmd, **kwargs)
+
+    monkeypatch.setattr(core.subprocess, "run", recording_run)
+    info = core.detect_binary(bin_path, force=True)
+    assert info["accept_flags"] is True
+    assert [bin_path, "--accept-license", "--accept-gdpr", "--version"] in seen
+
+    # 3. help hides the flag AND probe exits non-zero -> False
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _fake_run_factory("Speedtest by Ookla 1.2.0.84\n", "--format=json", probe_rc=1),
+    )
+    assert core.detect_binary(bin_path, force=True)["accept_flags"] is False
+
+    # speedtest-go: probe fails (unknown flags) -> False
+    bin_go = _make_exec(tmp_path / "speedtest-go")
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _fake_run_factory("speedtest-go v1.8.3 @showwin\n", "--json --server", probe_rc=1),
+    )
+    assert core.detect_binary(bin_go, force=True)["accept_flags"] is False
+
+
+def test_manage_test_now_error_result_carries_message_and_nonce(monkeypatch, tmp_path):
+    """Point 4: a non-zero binary exit must surface in test-now_result.json."""
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+
+    def boom(cfg, lock_path=None):
+        raise RuntimeError("speedtest exited with code 1: You may only use this Speedtest software ... EULA ...")
+
+    monkeypatch.setattr(core, "run_speedtest", boom)
+    nonce = "123e4567-e89b-42d3-a456-426614174000"
+    st_manage._cmd_test_now(["--req", nonce])
+
+    data = json.loads((tmp_path / "test-now_result.json").read_text())
+    assert data["cmd"] == "test-now"
+    assert data["status"] == "error"
+    assert data["request_id"] == nonce
+    assert "exited with code 1" in data["message"]
+    assert oct((tmp_path / "test-now_result.json").stat().st_mode & 0o777) == "0o600"
 
 
 def test_validate_binary_rejects_bad_paths(tmp_path):

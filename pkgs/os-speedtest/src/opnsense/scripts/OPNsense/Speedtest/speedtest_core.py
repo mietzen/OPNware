@@ -259,9 +259,23 @@ def detect_binary(binary, cfg=None, force=False):
         else:
             kind = "speedtest-go"
 
-    # Some Ookla builds refuse to run without explicit license/GDPR acceptance;
-    # only add those flags when the binary's own --help mentions them.
+    # Some Ookla builds refuse to run without explicit license/GDPR acceptance.
+    # The help text is checked first, but newer builds (e.g. Ookla CLI 1.2.0.84
+    # on FreeBSD) hide --accept-license from --help — so when the help text
+    # does not mention it, probe directly: [binary, --accept-license,
+    # --accept-gdpr, --version] exits 0 only when the flags are accepted.
     accept_flags = "accept-license" in help_out
+    if not accept_flags:
+        try:
+            probe = subprocess.run(
+                [binary, "--accept-license", "--accept-gdpr", "--version"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            accept_flags = probe.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            accept_flags = False
 
     version = version_out.splitlines()[0].strip() if version_out else "unknown"
     info = {
