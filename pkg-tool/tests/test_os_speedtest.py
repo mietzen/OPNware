@@ -155,6 +155,51 @@ def test_package_structure_and_xml_valid():
     assert "OPNsense.speedtest" in inc
 
 
+def test_no_index_controller_and_menu_links_resolve():
+    """Regression guard for the PHP 8.5 fatal on bare plugin URLs.
+
+    A controller named IndexController doing `use OPNsense\Base\IndexController;`
+    fatals with "Cannot redeclare class ... (previously declared as local
+    import)" when the bare /ui/speedtest URL is requested (same as os-logwatch).
+    Like os-homer, this plugin must have NO IndexController and menu entries
+    must link only to explicit sub-page routes backed by real controllers.
+    """
+    ctrl_dir = SRC_DIR / "opnsense" / "mvc" / "app" / "controllers" / "OPNsense" / "Speedtest"
+    assert not (ctrl_dir / "IndexController.php").exists(), (
+        "IndexController.php must not exist (fatals on bare /ui/speedtest on PHP 8.5)"
+    )
+    page_ctrls = {p.stem for p in ctrl_dir.glob("*.php")}
+    assert "MonitorController" in page_ctrls
+    assert "GeneralController" in page_ctrls
+
+    menu = ET.parse(
+        SRC_DIR / "opnsense" / "mvc" / "app" / "models" / "OPNsense" / "Speedtest" / "Menu" / "Menu.xml"
+    ).getroot()
+    urls = [item.get("url") for item in menu.iter() if item.get("url")]
+    assert "/ui/speedtest" not in urls, "menu must not link the bare /ui/speedtest URL"
+    for url in urls:
+        if url.startswith("/ui/speedtest/"):
+            route = url.rsplit("/", 1)[-1]
+            assert f"{route.capitalize()}Controller" in page_ctrls, (
+                f"menu url {url} has no matching controller ({route.capitalize()}Controller)"
+            )
+    assert "/ui/speedtest/monitor" in urls
+    assert "/ui/speedtest/general" in urls
+
+    # ACL wildcard covers the monitor route; api patterns unchanged
+    acl = ET.parse(
+        SRC_DIR / "opnsense" / "mvc" / "app" / "models" / "OPNsense" / "Speedtest" / "ACL" / "ACL.xml"
+    ).getroot()
+    patterns = [p.text for p in acl.iter("pattern")]
+    assert "ui/speedtest/*" in patterns
+    assert "api/speedtest/*" in patterns
+
+    # the monitor controller picks the index view
+    monitor_src = (ctrl_dir / "MonitorController.php").read_text()
+    assert "class MonitorController extends IndexController" in monitor_src
+    assert "OPNsense/Speedtest/index" in monitor_src
+
+
 def test_actions_conf_parameters_only_on_manage_commands():
     conf = (SRC_DIR / "opnsense" / "service" / "conf" / "actions.d" / "actions_speedtest.conf").read_text()
     sections = re.split(r"(?m)^\[", conf)

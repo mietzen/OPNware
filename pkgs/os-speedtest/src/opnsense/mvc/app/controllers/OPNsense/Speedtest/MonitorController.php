@@ -30,7 +30,12 @@ namespace OPNsense\Speedtest;
 
 use OPNsense\Base\IndexController;
 
-class IndexController extends IndexController
+// NOTE: deliberately NO IndexController in this plugin — a controller named
+// IndexController that does `use OPNsense\Base\IndexController;` fatals on
+// PHP 8.5 ("Cannot redeclare class ... previously declared as local import")
+// when the bare /ui/speedtest URL is requested. Like os-homer, all menu
+// entries link to explicit sub-page routes (/ui/speedtest/monitor, ...).
+class MonitorController extends IndexController
 {
     public function indexAction()
     {
