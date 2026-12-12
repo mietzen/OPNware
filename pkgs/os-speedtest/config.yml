@@ -7,7 +7,7 @@ plugin:
 pkg_manifest:
   name: speedtest
   origin: opnware/os-speedtest
-  version: '0.2.0'
+  version: '0.2.1'
   comment: ISP connection monitor (download/upload/latency/packet loss) with cron schedule, graph and table WebUI, and Lobby widget
   www: https://github.com/mietzen/OPNware
   maintainer: github.nstein@mailbox.org
