@@ -24,8 +24,19 @@
             </retention_days>
             <binary type="TextField">
                 <default>/usr/local/bin/speedtest-go</default>
+                <Mask>^/[A-Za-z0-9._/-]+$</Mask>
+                <ValidationMessage>Binary path must be an absolute path (letters, digits, dot, underscore, dash, slash only).</ValidationMessage>
                 <required>Y</required>
             </binary>
+            <binary_format type="OptionField">
+                <default>auto</default>
+                <required>Y</required>
+                <OptionValues>
+                    <auto>Auto-detect</auto>
+                    <speedtest-go>speedtest-go</speedtest-go>
+                    <ookla>Ookla (official CLI)</ookla>
+                </OptionValues>
+            </binary_format>
             <server_id type="TextField">
                 <required>N</required>
             </server_id>

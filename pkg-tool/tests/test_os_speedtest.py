@@ -124,14 +124,22 @@ def test_package_structure_and_xml_valid():
     model = ET.parse(xml_files[0]).getroot()
     assert model.findtext("mount") == "//OPNsense/speedtest"
     gen = model.find("items/general")
-    for field in ("enabled", "interval_minutes", "retention_days", "binary", "server_id", "timeout_seconds"):
+    for field in ("enabled", "interval_minutes", "retention_days", "binary", "binary_format", "server_id", "timeout_seconds"):
         assert gen.find(field) is not None, f"missing general.{field}"
     assert gen.find("binary").findtext("default") == "/usr/local/bin/speedtest-go"
+    # A2: binary path is masked to absolute paths
+    assert gen.find("binary").findtext("Mask") == "^/[A-Za-z0-9._/-]+$"
+    assert gen.find("binary").findtext("ValidationMessage")
+    # B1: binary_format OptionField with default auto
+    bfmt = gen.find("binary_format")
+    assert bfmt.get("type") == "OptionField"
+    assert bfmt.findtext("default") == "auto"
+    assert {v.tag for v in bfmt.find("OptionValues")} == {"auto", "speedtest-go", "ookla"}
 
     # Form field ids must carry the dotted model path
     form = ET.parse(xml_files[3]).getroot()
     ids = [f.findtext("id") for f in form.findall("field") if f.findtext("id")]
-    for field in ("enabled", "interval_minutes", "retention_days", "binary", "server_id", "timeout_seconds"):
+    for field in ("enabled", "interval_minutes", "retention_days", "binary", "binary_format", "server_id", "timeout_seconds"):
         assert f"speedtest.general.{field}" in ids
 
     # rc.d script wires the daemon and pidfile
@@ -147,11 +155,15 @@ def test_package_structure_and_xml_valid():
     assert "OPNsense.speedtest" in inc
 
 
-def test_actions_conf_parameters_only_on_query():
+def test_actions_conf_parameters_only_on_manage_commands():
     conf = (SRC_DIR / "opnsense" / "service" / "conf" / "actions.d" / "actions_speedtest.conf").read_text()
     sections = re.split(r"(?m)^\[", conf)
     param_sections = [s.split("]", 1)[0] for s in sections[1:] if "parameters:%s" in s]
-    assert param_sections == ["query"], f"parameters:%s must exist only on [query], got {param_sections}"
+    # A3: every manage.py command (query/stats/prune/test-now) takes the
+    # --req <nonce> parameter; the rc.d service actions stay parameterless.
+    assert param_sections == ["query", "stats", "prune", "test-now"], (
+        f"parameters:%s must exist only on manage.py actions, got {param_sections}"
+    )
 
     for cmd in ("start", "stop", "restart", "reload", "status", "query", "stats", "prune", "test-now"):
         assert re.search(rf"(?m)^\[{cmd}\]$", conf), f"missing [{cmd}] action"
@@ -204,6 +216,7 @@ def test_load_config_from_xml(tmp_path):
         <interval_minutes>15</interval_minutes>
         <retention_days>90</retention_days>
         <binary>/opt/bin/speedtest-go</binary>
+        <binary_format>ookla</binary_format>
         <server_id>4321</server_id>
         <timeout_seconds>120</timeout_seconds>
       </general>
@@ -216,6 +229,7 @@ def test_load_config_from_xml(tmp_path):
     assert cfg.interval_minutes == 15
     assert cfg.retention_days == 90
     assert cfg.binary == "/opt/bin/speedtest-go"
+    assert cfg.binary_format == "ookla"
     assert cfg.server_id == "4321"
     assert cfg.timeout_seconds == 120
 
@@ -224,6 +238,7 @@ def test_load_config_from_xml(tmp_path):
     assert cfg_default.enabled is True
     assert cfg_default.interval_minutes == core.DEFAULT_INTERVAL_MINUTES
     assert cfg_default.binary == core.DEFAULT_BINARY
+    assert cfg_default.binary_format == "auto"
     assert cfg_default.server_id == ""
 
 
@@ -334,3 +349,243 @@ def test_result_path_sanitizes_command():
     assert core.result_path("test-now").endswith("/test-now_result.json")
     with pytest.raises(ValueError):
         core.result_path("../evil")
+
+
+# ---------------------------------------------------------------------------
+# B: Ookla binary support + A2 binary validation + A3 nonce
+# ---------------------------------------------------------------------------
+
+OOKLA_SAMPLE = json.dumps({
+    "type": "result",
+    "timestamp": "2021-02-03T22:25:46Z",
+    "ping": {"jitter": 2.8, "latency": 10.8, "low": 9.1, "high": 12.0},
+    "download": {"bandwidth": 116953764, "bytes": 1253755144, "elapsed": 11306},
+    "upload": {"bandwidth": 58476882, "bytes": 630000000, "elapsed": 10800},
+    "packetLoss": 0.5,
+    "isp": "Comcast",
+    "interface": {"externalIp": "1.2.3.4", "internalIp": "192.168.1.5", "name": "igc0", "isVpn": False},
+    "server": {
+        "id": 1234,
+        "name": "Comcast Berlin",
+        "location": "Berlin",
+        "country": "Germany",
+        "host": "speed.ookla.example:8080",
+        "port": 8080,
+        "ip": "5.6.7.8",
+    },
+    "result": {"id": "abc123", "url": "https://www.speedtest.net/result/c/abc123"},
+})
+
+
+def test_parse_result_json_ookla_sample():
+    from datetime import datetime, timezone
+
+    row = core.parse_result_json(OOKLA_SAMPLE)
+
+    # bandwidth bytes/s -> Mbps (same conversion as speedtest-go dl_speed)
+    assert row["download_mbps"] == pytest.approx(116953764 / 125000)
+    assert row["upload_mbps"] == pytest.approx(58476882 / 125000)
+    # ping values are already ms floats -> passthrough
+    assert row["latency_ms"] == pytest.approx(10.8)
+    assert row["jitter_ms"] == pytest.approx(2.8)
+    assert row["min_ms"] == pytest.approx(9.1)
+    assert row["max_ms"] == pytest.approx(12.0)
+    # packetLoss is already a percent -> passthrough
+    assert row["packet_loss_pct"] == pytest.approx(0.5)
+    assert row["duration_ms"] == 11306 + 10800
+    # timestamp is UTC ISO8601
+    expected_epoch = int(datetime(2021, 2, 3, 22, 25, 46, tzinfo=timezone.utc).timestamp())
+    assert row["ts"] == expected_epoch
+    assert row["ts_iso"] == "2021-02-03 22:25:46"
+
+    assert row["server_id"] == "1234"
+    assert row["server_name"] == "Comcast Berlin"
+    assert row["server_sponsor"] == "Berlin, Germany"
+    assert row["server_host"] == "speed.ookla.example:8080"
+    assert row["distance_km"] is None
+    assert row["isp"] == "Comcast"
+    assert row["ip"] == "1.2.3.4"
+    assert "bandwidth" in row["raw"]
+
+
+def test_parse_result_json_dispatch_and_unknown_schema():
+    # speedtest-go schema (servers list) still parses via the same entry point
+    go_row = core.parse_result_json(SAMPLE_V183)
+    assert go_row["server_name"] == "Berlin"
+    assert go_row["download_mbps"] == pytest.approx(1000.0)
+
+    ookla_row = core.parse_result_json(OOKLA_SAMPLE)
+    assert ookla_row["latency_ms"] == pytest.approx(10.8)
+
+    with pytest.raises(ValueError, match="Unrecognized"):
+        core.parse_result_json('{"foo": 1}')
+
+
+def test_parse_speedtest_json_users_fallback():
+    sample = json.loads(SAMPLE_V183)
+    sample["users"] = sample.pop("user_info")
+    row = core.parse_speedtest_json(json.dumps(sample))
+    assert row["isp"] == "Example ISP"
+    assert row["ip"] == "203.0.113.7"
+
+
+def test_build_cmd_both_kinds():
+    assert core.build_cmd("/b", "speedtest-go") == ["/b", "--json"]
+    assert core.build_cmd("/b", "speedtest-go", "42") == ["/b", "--json", "--server", "42"]
+
+    assert core.build_cmd("/b", "ookla") == ["/b", "--format=json", "--progress=no"]
+    assert core.build_cmd("/b", "ookla", "42", True) == [
+        "/b", "--format=json", "--progress=no",
+        "--accept-license", "--accept-gdpr",
+        "--server-id", "42",
+    ]
+    # accept flags only when the binary's --help mentions them; no server flag when unset
+    cmd = core.build_cmd("/b", "ookla", "", True)
+    assert "--accept-license" in cmd and "--accept-gdpr" in cmd
+    assert "--server-id" not in cmd
+
+
+class _FakeProc:
+    def __init__(self, stdout="", stderr="", returncode=0):
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = returncode
+
+
+def _fake_run_factory(version_out, help_out):
+    def fake_run(cmd, capture_output=False, text=False, timeout=None, **kwargs):
+        if "--version" in cmd:
+            return _FakeProc(stdout=version_out)
+        if "--help" in cmd:
+            return _FakeProc(stdout=help_out)
+        return _FakeProc()
+    return fake_run
+
+
+def _make_exec(path):
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_detect_binary_classification_and_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    bin_path = _make_exec(tmp_path / "speedtest")
+
+    # Ookla: version mentions Ookla, --help mentions accept-license
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _fake_run_factory("Speedtest by Ookla 1.2.0.84 (FreeBSD)\n", "--accept-license  Accept license\n--accept-gdpr"),
+    )
+    info = core.detect_binary(bin_path)
+    assert info["kind"] == "ookla"
+    assert info["accept_flags"] is True
+    assert info["version"].startswith("Speedtest by Ookla")
+    assert info["path"] == bin_path
+
+    # cache file written 0600 and reused (no further subprocess calls)
+    cache = tmp_path / "binary_info.json"
+    assert cache.exists()
+    assert oct(cache.stat().st_mode & 0o777) == "0o600"
+    calls = {"n": 0}
+
+    def counting_run(*a, **k):
+        calls["n"] += 1
+        return _FakeProc()
+
+    monkeypatch.setattr(core.subprocess, "run", counting_run)
+    assert core.detect_binary(bin_path) == info
+    assert calls["n"] == 0
+
+    # speedtest-go: version mentions speedtest-go / @showwin, help without accept-license
+    bin2 = _make_exec(tmp_path / "speedtest-go")
+    monkeypatch.setattr(core.subprocess, "run", _fake_run_factory("speedtest-go v1.8.3 @showwin\n", "--json ..."))
+    info2 = core.detect_binary(bin2)
+    assert info2["kind"] == "speedtest-go"
+    assert info2["accept_flags"] is False
+
+    # explicit binary_format overrides auto-detection
+    monkeypatch.setattr(core.subprocess, "run", _fake_run_factory("speedtest-go v1.8.3\n", "--json"))
+    cfg = core.PluginConfig(binary=bin2, binary_format="ookla")
+    info3 = core.detect_binary(bin2, cfg, force=True)
+    assert info3["kind"] == "ookla"
+
+
+def test_validate_binary_rejects_bad_paths(tmp_path):
+    with pytest.raises(RuntimeError, match="absolute path"):
+        core.validate_binary("relative/bin")
+    with pytest.raises(RuntimeError, match="not found"):
+        core.validate_binary(str(tmp_path / "missing"))
+    noexec = tmp_path / "noexec"
+    noexec.write_text("x")
+    noexec.chmod(0o644)
+    with pytest.raises(RuntimeError, match="not executable"):
+        core.validate_binary(str(noexec))
+    ok = _make_exec(tmp_path / "ok")
+    assert core.validate_binary(ok) == ok
+    # detect_binary surfaces the same validation error
+    with pytest.raises(RuntimeError, match="not found"):
+        core.detect_binary(str(tmp_path / "missing"))
+
+
+def test_nonce_regex_and_parse():
+    nonce = "123e4567-e89b-42d3-a456-426614174000"
+    assert core.RE_NONCE.match(nonce)
+    assert core.parse_nonce(nonce.upper()) == nonce
+    for bad in ("not-a-nonce", "123e4567e89b42d3a456426614174000", "", "g23e4567-e89b-42d3-a456-426614174000"):
+        with pytest.raises(ValueError, match="nonce"):
+            core.parse_nonce(bad)
+
+
+def test_manage_query_writes_request_id(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+
+    conn = core.db_connect()
+    r = core.parse_speedtest_json(SAMPLE_V183)
+    core.insert_row(conn, r)
+    conn.close()
+
+    nonce = "123e4567-e89b-42d3-a456-426614174000"
+    st_manage._cmd_query(["--req", nonce, "--since", "0", "--until", "0", "--limit", "100", "--offset", "0", "--order", "asc"])
+    res_file = tmp_path / "query_result.json"
+    data = json.loads(res_file.read_text())
+    assert data["cmd"] == "query"
+    assert data["status"] == "ok"
+    assert data["request_id"] == nonce
+    assert data["total"] == 1
+
+    # --req=<nonce> form also accepted
+    st_manage._cmd_query([f"--req={nonce}", "--since", "0"])
+    data2 = json.loads(res_file.read_text())
+    assert data2["request_id"] == nonce
+
+    # invalid nonce rejected
+    with pytest.raises(ValueError, match="nonce"):
+        st_manage._cmd_query(["--req", "bogus", "--since", "0"])
+
+
+def test_manage_stats_includes_binary_field(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+    conn = core.db_connect()
+    core.insert_row(conn, core.parse_result_json(OOKLA_SAMPLE))
+    conn.close()
+
+    nonce = "123e4567-e89b-42d3-a456-426614174000"
+    st_manage._cmd_stats(["--req", nonce])
+    data = json.loads((tmp_path / "stats_result.json").read_text())
+    assert data["cmd"] == "stats"
+    assert data["request_id"] == nonce
+    assert data["total"] == 1
+    assert data["avg_download_mbps"] == pytest.approx(116953764 / 125000)
+    assert "binary" in data  # key present (None when nothing detected yet)
+
+    # once detection ran, stats carries the binary info
+    bin_path = _make_exec(tmp_path / "speedtest")
+    monkeypatch.setattr(core.subprocess, "run", _fake_run_factory("Speedtest by Ookla 1.2.0.84\n", "--accept-license"))
+    core.detect_binary(bin_path)
+    st_manage._cmd_stats([])
+    data2 = json.loads((tmp_path / "stats_result.json").read_text())
+    assert data2["binary"]["kind"] == "ookla"
+    assert data2["binary"]["path"] == bin_path

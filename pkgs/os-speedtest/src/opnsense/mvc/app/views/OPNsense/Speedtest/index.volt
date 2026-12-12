@@ -4,6 +4,7 @@
  #
  # OPNware os-speedtest — Monitor (graph + table)
  #}
+<script src="{{ cache_safe('/ui/js/moment-with-locales.min.js') }}"></script>
 <script src="{{ cache_safe('/ui/js/chart.umd.min.js') }}"></script>
 <script src="{{ cache_safe('/ui/js/chartjs-adapter-moment.min.js') }}"></script>
 <style>
@@ -212,6 +213,15 @@
                     : '<span class="label label-default">{{ lang._("stopped") }}</span>';
                 $('#st-service-badge').html(badge);
             });
+            $.getJSON('/api/speedtest/metrics/stats', function (st) {
+                if (!st || st.status !== 'ok') { return; }
+                const b = st.binary;
+                if (b && b.kind) {
+                    $('#st-binary').text(b.kind + (b.version ? ' ' + b.version : '') + ' (' + (b.path || '') + ')');
+                } else {
+                    $('#st-binary').text('{{ lang._("binary not detected") }}');
+                }
+            });
         }
 
         // Build the table head (sortable + resizable)
@@ -311,6 +321,7 @@
         <div class="st-status">
             <span id="st-service-badge"><i class="fa fa-spinner fa-pulse"></i></span>
             <span id="st-status"></span>
+            <span id="st-binary" class="text-muted"></span>
         </div>
     </div>
     <div class="st-chart-wrap">

@@ -4,6 +4,7 @@
  #
  # OPNware os-speedtest — Settings
  #}
+<script src="{{ cache_safe('/ui/js/moment-with-locales.min.js') }}"></script>
 <script>
     $(document).ready(function () {
         window.scrollTo(0, 0);

@@ -1,9 +1,17 @@
 #!/usr/local/bin/python3
-"""Core domain logic for os-speedtest: config loading, speedtest-go JSON
-parsing, single-test execution under flock, and the SQLite metrics store."""
+"""Core domain logic for os-speedtest.
+
+Supports two speedtest binaries:
+  - speedtest-go (showwin)  : `--json`, servers[] schema, local timestamp
+  - official Ookla CLI      : `--format=json --progress=no`, result schema
+                              with ping/download/upload blocks, UTC timestamp
+
+Covers: config loading, binary detection/validation, result JSON parsing,
+single-test execution under flock, and the SQLite metrics store.
+"""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import fcntl
 import json
 import os
@@ -38,8 +46,12 @@ MAX_RETENTION_DAYS = 3650
 MIN_TIMEOUT_SECONDS = 30
 MAX_TIMEOUT_SECONDS = 600
 
+BINARY_FORMATS = ("auto", "speedtest-go", "ookla")
+
 # Strict non-negative integer validation for configd parameters
 RE_INT = re.compile(r"^[0-9]+$")
+# Request nonce (uuid4) passed as --req <nonce> to every manage.py command
+RE_NONCE = re.compile(r"^[0-9a-f-]{36}$")
 RE_CMD_SAFE = re.compile(r"^[a-z0-9-]+$")
 
 # Columns of the metrics table, in schema order (id is the primary key and
@@ -100,6 +112,7 @@ class PluginConfig:
     interval_minutes: int = DEFAULT_INTERVAL_MINUTES
     retention_days: int = DEFAULT_RETENTION_DAYS
     binary: str = DEFAULT_BINARY
+    binary_format: str = "auto"
     server_id: str = ""
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
 
@@ -131,6 +144,8 @@ def load_config(xml_path=CONFIG_XML_PATH):
         gen.findtext("retention_days"), MIN_RETENTION_DAYS, MAX_RETENTION_DAYS, DEFAULT_RETENTION_DAYS
     )
     cfg.binary = (gen.findtext("binary") or "").strip() or DEFAULT_BINARY
+    fmt = (gen.findtext("binary_format") or "auto").strip().lower()
+    cfg.binary_format = fmt if fmt in BINARY_FORMATS else "auto"
     cfg.server_id = (gen.findtext("server_id") or "").strip()
     cfg.timeout_seconds = _clamp(
         gen.findtext("timeout_seconds"), MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS
@@ -149,6 +164,14 @@ def parse_uint(raw, name, lo=0, hi=9999999999):
     return val
 
 
+def parse_nonce(raw):
+    """Validate a --req request nonce (uuid4 shape)."""
+    txt = str(raw if raw is not None else "").strip().lower()
+    if not RE_NONCE.match(txt):
+        raise ValueError(f"Invalid request nonce: '{raw}' (expected ^[0-9a-f-]{{36}}$)")
+    return txt
+
+
 def result_path(cmd):
     """Return the per-command result file path (cmd sanitized to [a-z0-9-])."""
     safe = str(cmd or "").strip().lower()
@@ -156,6 +179,115 @@ def result_path(cmd):
         raise ValueError(f"Invalid command name '{cmd}'")
     # Resolve against the *current* STATE_DIR so tests can relocate it.
     return os.path.join(STATE_DIR, f"{safe}_result.json")
+
+
+def binary_info_path():
+    """Path of the cached binary detection result (resolved at call time)."""
+    return os.path.join(STATE_DIR, "binary_info.json")
+
+
+def _read_binary_info():
+    try:
+        with open(binary_info_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_binary_info(info):
+    try:
+        os.makedirs(STATE_DIR, mode=0o755, exist_ok=True)
+        path = binary_info_path()
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(info, fh)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def validate_binary(path):
+    """The configured binary must be an absolute path to an executable file."""
+    if not path or not os.path.isabs(path):
+        raise RuntimeError(f"Invalid speedtest binary path '{path}': must be an absolute path")
+    if not os.path.isfile(path):
+        raise RuntimeError(f"Speedtest binary not found: {path}")
+    if not os.access(path, os.X_OK):
+        raise RuntimeError(f"Speedtest binary is not executable: {path}")
+    return path
+
+
+def detect_binary(binary, cfg=None, force=False):
+    """Detect kind/version of the configured binary and cache the result.
+
+    Returns {"path", "kind" ("speedtest-go"|"ookla"), "version", "accept_flags"}.
+    The cache (/var/db/os-speedtest/binary_info.json, mode 0600, includes the
+    path) is reused until the configured path changes or force=True.
+    Raises RuntimeError when the binary fails validation (A2 reviewer fix) —
+    the message lands in the daemon log / test-now result.
+    """
+    validate_binary(binary)
+    fmt = getattr(cfg, "binary_format", "auto") if cfg is not None else "auto"
+
+    cached = None if force else _read_binary_info()
+    if cached and cached.get("path") == binary and cached.get("kind"):
+        return cached
+
+    version_out = ""
+    help_out = ""
+    try:
+        proc = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=15)
+        version_out = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    except (OSError, subprocess.TimeoutExpired):
+        version_out = ""
+    try:
+        proc = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=15)
+        help_out = ((proc.stdout or "") + (proc.stderr or ""))
+    except (OSError, subprocess.TimeoutExpired):
+        help_out = ""
+
+    if fmt in ("speedtest-go", "ookla"):
+        kind = fmt
+    else:
+        low = version_out.lower()
+        if "ookla" in low:
+            kind = "ookla"
+        elif "speedtest-go" in low or "@showwin" in low:
+            kind = "speedtest-go"
+        else:
+            kind = "speedtest-go"
+
+    # Some Ookla builds refuse to run without explicit license/GDPR acceptance;
+    # only add those flags when the binary's own --help mentions them.
+    accept_flags = "accept-license" in help_out
+
+    version = version_out.splitlines()[0].strip() if version_out else "unknown"
+    info = {
+        "path": binary,
+        "kind": kind,
+        "version": version,
+        "accept_flags": bool(accept_flags),
+    }
+    _write_binary_info(info)
+    return info
+
+
+def build_cmd(binary, kind, server_id="", accept_flags=False):
+    """Build the measurement command line for the given binary kind."""
+    if kind == "ookla":
+        cmd = [binary, "--format=json", "--progress=no"]
+        if accept_flags:
+            cmd += ["--accept-license", "--accept-gdpr"]
+        if server_id:
+            cmd += ["--server-id", str(server_id)]
+        return cmd
+    # speedtest-go
+    cmd = [binary, "--json"]
+    if server_id:
+        cmd += ["--server", str(server_id)]
+    return cmd
 
 
 def _ns_to_ms(value):
@@ -196,8 +328,8 @@ def _as_int(value):
         return None
 
 
-def _parse_timestamp(txt):
-    """Parse speedtest-go's 'YYYY-MM-DD HH:MM:SS.mmm' timestamp to (epoch, iso)."""
+def _parse_timestamp_local(txt):
+    """Parse speedtest-go's 'YYYY-MM-DD HH:MM:SS.mmm' timestamp as LOCAL time."""
     now = int(time.time())
     if not txt:
         return now, datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
@@ -209,12 +341,28 @@ def _parse_timestamp(txt):
         return now, datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _parse_timestamp_utc(txt):
+    """Parse an ISO8601 UTC timestamp (Ookla) to (epoch, utc iso string)."""
+    now = int(time.time())
+    if not txt:
+        return now, datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        dt = datetime.fromisoformat(str(txt).strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(timezone.utc)
+        return int(dt.timestamp()), dt.strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return now, datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def parse_speedtest_json(raw):
     """Parse speedtest-go v1.8.x '--json' output into a metrics row dict.
 
     Schema (speedtest-go v1.8.x):
-      {"timestamp": "YYYY-MM-DD HH:MM:SS.mmm",
+      {"timestamp": "YYYY-MM-DD HH:MM:SS.mmm" (local time),
        "user_info": {"IP":..., "Lat":..., "Lon":..., "Isp":..., "Country":...},
+       ("users" accepted as a fallback for "user_info")
        "servers": [{"id":..., "name":..., "sponsor":..., "host":..., "country":...,
                     "distance": km, "latency": ns, "max_latency": ns, "min_latency": ns,
                     "jitter": ns, "dl_speed": bytes/s, "ul_speed": bytes/s,
@@ -231,7 +379,7 @@ def parse_speedtest_json(raw):
 
     servers = data.get("servers") or []
     srv = servers[0] if isinstance(servers, list) and servers and isinstance(servers[0], dict) else {}
-    user = data.get("user_info") or {}
+    user = data.get("user_info") or data.get("users") or {}
     if not isinstance(user, dict):
         user = {}
 
@@ -251,7 +399,7 @@ def parse_speedtest_json(raw):
         dur = {}
     total_ns = _as_float(dur.get("total"))
 
-    ts, ts_iso = _parse_timestamp(data.get("timestamp"))
+    ts, ts_iso = _parse_timestamp_local(data.get("timestamp"))
 
     return {
         "ts": ts,
@@ -275,14 +423,77 @@ def parse_speedtest_json(raw):
     }
 
 
+def _parse_ookla_json(data, raw):
+    """Map the official Ookla CLI --format=json result onto a metrics row.
+
+    Ookla schema: ping.latency/jitter/low/high are already ms (floats),
+    download/upload.bandwidth are bytes/s (Mbps = bandwidth/125000),
+    packetLoss is already a percent (0..100), timestamp is UTC ISO8601.
+    """
+    ping = data.get("ping") or {}
+    dl = data.get("download") or {}
+    ul = data.get("upload") or {}
+    srv = data.get("server") or {}
+    iface = data.get("interface") or {}
+
+    ts, ts_iso = _parse_timestamp_utc(data.get("timestamp"))
+    elapsed = (dl.get("elapsed") or 0) + (ul.get("elapsed") or 0)
+
+    return {
+        "ts": ts,
+        "ts_iso": ts_iso,
+        "server_id": str(srv.get("id") or ""),
+        "server_name": str(srv.get("name") or ""),
+        "server_sponsor": ", ".join(str(x) for x in (srv.get("location"), srv.get("country")) if x),
+        "server_host": str(srv.get("host") or ""),
+        "distance_km": None,
+        "latency_ms": _as_float(ping.get("latency")),
+        "jitter_ms": _as_float(ping.get("jitter")),
+        "min_ms": _as_float(ping.get("low")),
+        "max_ms": _as_float(ping.get("high")),
+        "download_mbps": _bytes_per_sec_to_mbps(dl.get("bandwidth")),
+        "upload_mbps": _bytes_per_sec_to_mbps(ul.get("bandwidth")),
+        "packet_loss_pct": _as_float(data.get("packetLoss")),
+        "duration_ms": int(elapsed) if elapsed else None,
+        "isp": str(data.get("isp") or ""),
+        "ip": str(iface.get("externalIp") or ""),
+        "raw": raw if isinstance(raw, str) else json.dumps(data),
+    }
+
+
+def parse_result_json(raw):
+    """Parse a measurement result from either supported binary.
+
+    speedtest-go results carry a "servers" list; the Ookla CLI returns a
+    single object with "download" and "ping" blocks. Anything else raises
+    ValueError.
+    """
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", errors="replace")
+    data = json.loads(raw) if isinstance(raw, str) else raw
+    if isinstance(data, dict) and isinstance(data.get("servers"), list):
+        return parse_speedtest_json(raw)
+    if isinstance(data, dict) and "download" in data and "ping" in data:
+        return _parse_ookla_json(data, raw)
+    raise ValueError(
+        "Unrecognized speedtest result schema "
+        "(expected speedtest-go 'servers' list or Ookla 'download'/'ping' object)"
+    )
+
+
 def run_speedtest(cfg, lock_path=None):
-    lock_path = lock_path or LOCK_FILE
-    """Run one speedtest-go measurement under an exclusive non-blocking flock.
+    """Run one measurement under an exclusive non-blocking flock.
 
     The same lock file is used by the daemon and by `manage.py test-now`, so a
     manual test never runs concurrently with the scheduled one.
-    Returns the parsed row dict; raises RuntimeError on failure.
+    The binary is validated and detected (cached) first, so a misconfigured
+    binary produces a clear RuntimeError that lands in the daemon log /
+    test-now result. Returns the parsed row dict.
     """
+    lock_path = lock_path or LOCK_FILE
+    binary_info = detect_binary(cfg.binary, cfg)
+    cmd = build_cmd(binary_info["path"], binary_info["kind"], cfg.server_id, binary_info["accept_flags"])
+
     lock_dir = os.path.dirname(lock_path)
     if lock_dir:
         os.makedirs(lock_dir, exist_ok=True)
@@ -294,10 +505,6 @@ def run_speedtest(cfg, lock_path=None):
         except OSError:
             raise RuntimeError("another speedtest run is already in progress")
 
-        cmd = [cfg.binary, "--json"]
-        if cfg.server_id:
-            cmd += ["--server", cfg.server_id]
-
         try:
             proc = subprocess.run(cmd, capture_output=True, timeout=cfg.timeout_seconds)
         except FileNotFoundError:
@@ -307,9 +514,9 @@ def run_speedtest(cfg, lock_path=None):
 
         if proc.returncode != 0:
             err = proc.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"speedtest-go exited with code {proc.returncode}: {err[:300]}")
+            raise RuntimeError(f"speedtest exited with code {proc.returncode}: {err[:300]}")
 
-        return parse_speedtest_json(proc.stdout)
+        return parse_result_json(proc.stdout)
     finally:
         try:
             fcntl.flock(lock_fh, fcntl.LOCK_UN)
@@ -380,7 +587,7 @@ def query(conn, since=0, until=0, limit=DEFAULT_QUERY_LIMIT, offset=0, order="de
 
 
 def stats(conn):
-    """Aggregate statistics over all stored metrics."""
+    """Aggregate statistics over all stored metrics, plus detected binary info."""
     head = conn.execute(
         "SELECT COUNT(*) AS cnt, MIN(ts) AS first_ts, MAX(ts) AS last_ts FROM metrics"
     ).fetchone()
@@ -411,4 +618,5 @@ def stats(conn):
         "max_jitter_ms": agg["jit_max"],
         "avg_packet_loss_pct": agg["loss_avg"],
         "max_packet_loss_pct": agg["loss_max"],
+        "binary": _read_binary_info(),
     }

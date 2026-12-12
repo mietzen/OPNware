@@ -1,13 +1,17 @@
 #!/usr/local/bin/python3
 """CLI management helper invoked by configd actions for os-speedtest.
 
-Subcommands: query, stats, prune, test-now.
+Subcommands: query, stats, prune, test-now. Every command accepts a leading
+--req <nonce> (uuid4 shape, validated as ^[0-9a-f-]{36}$) which is echoed back
+as "request_id" in the result payload so the PHP side can reject stale result
+files from earlier requests.
 
 Every command writes its full result payload to
 /var/db/os-speedtest/<cmd>_result.json (mode 0600) and prints only a tiny ack
 on stdout — configd truncates script_output at 4096 bytes (a learned bug), so
 large payloads must NEVER travel through stdout; the PHP controller reads the
-result file and only trusts payloads carrying "cmd" == <cmd>.
+result file and only trusts payloads carrying "cmd" == <cmd> and the matching
+"request_id".
 """
 
 import argparse
@@ -22,10 +26,36 @@ if SCRIPT_DIR not in sys.path:
 import speedtest_core as core
 
 
-def _emit_result(cmd, payload):
+def _parse_req(argv):
+    """Extract and validate a leading --req <nonce> from argv.
+
+    Returns (nonce_or_None, remaining_argv). Accepts both '--req <value>'
+    and '--req=<value>'.
+    """
+    nonce = None
+    rest = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--req" and i + 1 < len(argv):
+            nonce = core.parse_nonce(argv[i + 1])
+            i += 2
+            continue
+        if arg.startswith("--req="):
+            nonce = core.parse_nonce(arg.split("=", 1)[1])
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+    return nonce, rest
+
+
+def _emit_result(cmd, payload, request_id=None):
     """Write the full result payload to <cmd>_result.json (0600) and print a tiny ack."""
     payload = dict(payload)
     payload["cmd"] = cmd
+    if request_id is not None:
+        payload["request_id"] = request_id
     path = core.result_path(cmd)
     os.makedirs(core.STATE_DIR, mode=0o755, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
@@ -34,10 +64,15 @@ def _emit_result(cmd, payload):
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
     # Tiny ack only — never a large stdout payload (configd truncates at 4096 bytes).
-    print(json.dumps({"cmd": cmd, "status": payload.get("status", "ok")}))
+    ack = {"cmd": cmd, "status": payload.get("status", "ok")}
+    if request_id is not None:
+        ack["request_id"] = request_id
+    print(json.dumps(ack))
 
 
 def _cmd_query(argv):
+    request_id, argv = _parse_req(argv)
+
     parser = argparse.ArgumentParser(prog="manage.py query")
     parser.add_argument("--since", default="0")
     parser.add_argument("--until", default="0")
@@ -59,10 +94,11 @@ def _cmd_query(argv):
         conn.close()
 
     res["status"] = "ok"
-    _emit_result("query", res)
+    _emit_result("query", res, request_id=request_id)
 
 
-def _cmd_stats():
+def _cmd_stats(argv):
+    request_id, _argv = _parse_req(argv)
     conn = core.db_connect()
     try:
         st = core.stats(conn)
@@ -70,10 +106,11 @@ def _cmd_stats():
         conn.close()
     st["db_size_bytes"] = os.path.getsize(core.DB_PATH) if os.path.exists(core.DB_PATH) else 0
     st["status"] = "ok"
-    _emit_result("stats", st)
+    _emit_result("stats", st, request_id=request_id)
 
 
-def _cmd_prune():
+def _cmd_prune(argv):
+    request_id, _argv = _parse_req(argv)
     cfg = core.load_config()
     conn = core.db_connect()
     try:
@@ -84,16 +121,19 @@ def _cmd_prune():
         "status": "ok",
         "deleted": deleted,
         "retention_days": cfg.retention_days,
-    })
+    }, request_id=request_id)
 
 
-def _cmd_test_now():
+def _cmd_test_now(argv):
+    request_id, _argv = _parse_req(argv)
     cfg = core.load_config()
     try:
         # Same flock as the daemon: a manual test never overlaps a scheduled run.
+        # run_speedtest validates + detects the configured binary (speedtest-go
+        # or Ookla) and parses whichever schema it emits.
         row = core.run_speedtest(cfg)
     except Exception as exc:
-        _emit_result("test-now", {"status": "error", "message": str(exc)})
+        _emit_result("test-now", {"status": "error", "message": str(exc)}, request_id=request_id)
         return
 
     conn = core.db_connect()
@@ -107,7 +147,7 @@ def _cmd_test_now():
         "status": "ok",
         "message": "speedtest completed",
         "row": {k: row.get(k) for k in core.QUERY_COLUMNS},
-    })
+    }, request_id=request_id)
 
 
 def main():
@@ -122,11 +162,11 @@ def main():
         if cmd == "query":
             _cmd_query(argv)
         elif cmd == "stats":
-            _cmd_stats()
+            _cmd_stats(argv)
         elif cmd == "prune":
-            _cmd_prune()
+            _cmd_prune(argv)
         elif cmd == "test-now":
-            _cmd_test_now()
+            _cmd_test_now(argv)
         else:
             _emit_result(cmd, {"status": "error", "message": f"Unknown command: {cmd}"})
     except Exception as exc:

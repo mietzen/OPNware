@@ -81,6 +81,13 @@ class SpeedtestDaemon:
             f"os-speedtest daemon started (interval={self._cfg.interval_minutes} min, "
             f"binary={self._cfg.binary}, server={self._cfg.server_id or 'auto'})",
         )
+        # Validate + detect the configured binary up front so a misconfigured
+        # path is logged immediately (and cached in binary_info.json).
+        try:
+            info = core.detect_binary(self._cfg.binary, self._cfg)
+            self._log("info", f"using binary {info['path']} ({info['kind']} {info['version']})")
+        except Exception as exc:
+            self._log("error", f"binary check failed: {exc}")
         # Always measure once right at startup so the UI has data immediately.
         self.run_once()
         while not self._stop:

@@ -29,7 +29,13 @@
         <id>speedtest.general.binary</id>
         <label>Binary Path</label>
         <type>text</type>
-        <help>Path to the speedtest-go binary (default: /usr/local/bin/speedtest-go).</help>
+        <help>Path to the speedtest binary. Both speedtest-go (default: /usr/local/bin/speedtest-go) and the official Ookla CLI (/usr/local/bin/speedtest) are supported.</help>
+    </field>
+    <field>
+        <id>speedtest.general.binary_format</id>
+        <label>Binary Format</label>
+        <type>dropdown</type>
+        <help>Result format of the configured binary. Auto-detect reads the binary's --version output; override when auto-detection picks the wrong parser.</help>
     </field>
     <field>
         <id>speedtest.general.server_id</id>

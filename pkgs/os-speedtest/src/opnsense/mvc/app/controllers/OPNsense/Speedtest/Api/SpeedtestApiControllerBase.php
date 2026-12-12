@@ -36,17 +36,32 @@ abstract class SpeedtestApiControllerBase extends ApiControllerBase
     protected const STATE_DIR = '/var/db/os-speedtest';
 
     /**
+     * Generate a random uuid4 nonce (xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx).
+     */
+    private static function uuid4(): string
+    {
+        $data = random_bytes(16);
+        $data[6] = chr((ord($data[6]) & 0x0f) | 0x40);
+        $data[8] = chr((ord($data[8]) & 0x3f) | 0x80);
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($data), 4));
+    }
+
+    /**
      * Execute a configd action under the speedtest namespace and return the
      * payload from /var/db/os-speedtest/<cmd>_result.json (mode 0600).
      *
      * configd truncates script_output at 4096 bytes, so large payloads never
      * travel through stdout: manage.py writes them to the result file and the
-     * raw stdout is only used for a tiny ack / error message. A result is only
-     * accepted when it carries cmd === $cmd — anything else is a stale response
-     * from a previous command and is rejected.
+     * raw stdout is only used for a tiny ack / error message.
+     *
+     * Freshness: every call generates a uuid4 nonce, passes it to manage.py as
+     * the leading '--req <nonce>' parameter, and only accepts a result file that
+     * carries both cmd === $cmd AND request_id === the nonce — anything else is
+     * a stale response from a previous request and is rejected.
      *
      * @param string $cmd configd action name ([a-z0-9-]+)
      * @param array|null $params optional parameters for actions declaring parameters:%s
+     *                          (runAction prepends '--req <nonce>' automatically)
      */
     public static function runAction(string $cmd, $params = null): array
     {
@@ -54,8 +69,15 @@ abstract class SpeedtestApiControllerBase extends ApiControllerBase
             return ['status' => 'error', 'message' => gettext('Invalid command')];
         }
 
+        $nonce = self::uuid4();
+        if (!preg_match('/^[0-9a-f-]{36}$/', $nonce)) {
+            return ['status' => 'error', 'message' => gettext('Failed to generate request nonce')];
+        }
+
+        $fullParams = array_merge(['--req', $nonce], is_array($params) ? array_values($params) : []);
+
         $backend = new Backend();
-        $response = $backend->configdRun("speedtest {$cmd}", $params);
+        $response = $backend->configdRun("speedtest {$cmd}", $fullParams);
 
         $resultFile = self::STATE_DIR . "/{$cmd}_result.json";
         $result = null;
@@ -66,7 +88,9 @@ abstract class SpeedtestApiControllerBase extends ApiControllerBase
             }
         }
 
-        if (is_array($result) && ($result['cmd'] ?? null) === $cmd) {
+        if (is_array($result)
+            && ($result['cmd'] ?? null) === $cmd
+            && ($result['request_id'] ?? null) === $nonce) {
             return $result;
         }
 
