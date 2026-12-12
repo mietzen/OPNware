@@ -47,6 +47,23 @@
                 <ValidationMessage>Timeout must be between 30 and 600 seconds.</ValidationMessage>
                 <required>Y</required>
             </timeout_seconds>
+            <ping_enabled type="BooleanField">
+                <default>1</default>
+                <required>Y</required>
+            </ping_enabled>
+            <ping_target type="TextField">
+                <default>1.1.1.1</default>
+                <Mask>^[A-Za-z0-9._-]+$</Mask>
+                <ValidationMessage>Ping target must be a hostname or IP (letters, digits, dot, underscore, dash only).</ValidationMessage>
+                <required>Y</required>
+            </ping_target>
+            <ping_count type="IntegerField">
+                <default>10</default>
+                <MinimumValue>1</MinimumValue>
+                <MaximumValue>100</MaximumValue>
+                <ValidationMessage>Ping count must be between 1 and 100.</ValidationMessage>
+                <required>Y</required>
+            </ping_count>
         </general>
     </items>
 </model>

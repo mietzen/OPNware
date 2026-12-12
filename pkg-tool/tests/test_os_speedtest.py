@@ -124,8 +124,13 @@ def test_package_structure_and_xml_valid():
     model = ET.parse(xml_files[0]).getroot()
     assert model.findtext("mount") == "//OPNsense/speedtest"
     gen = model.find("items/general")
-    for field in ("enabled", "interval_minutes", "retention_days", "binary", "binary_format", "server_id", "timeout_seconds"):
+    for field in ("enabled", "interval_minutes", "retention_days", "binary", "binary_format", "server_id",
+                  "timeout_seconds", "ping_enabled", "ping_target", "ping_count"):
         assert gen.find(field) is not None, f"missing general.{field}"
+    assert gen.find("ping_target").findtext("default") == "1.1.1.1"
+    assert gen.find("ping_target").findtext("Mask") == "^[A-Za-z0-9._-]+$"
+    assert gen.find("ping_count").findtext("MinimumValue") == "1"
+    assert gen.find("ping_count").findtext("MaximumValue") == "100"
     assert gen.find("binary").findtext("default") == "/usr/local/bin/speedtest-go"
     # A2: binary path is masked to absolute paths
     assert gen.find("binary").findtext("Mask") == "^/[A-Za-z0-9._/-]+$"
@@ -139,7 +144,8 @@ def test_package_structure_and_xml_valid():
     # Form field ids must carry the dotted model path
     form = ET.parse(xml_files[3]).getroot()
     ids = [f.findtext("id") for f in form.findall("field") if f.findtext("id")]
-    for field in ("enabled", "interval_minutes", "retention_days", "binary", "binary_format", "server_id", "timeout_seconds"):
+    for field in ("enabled", "interval_minutes", "retention_days", "binary", "binary_format", "server_id",
+                  "timeout_seconds", "ping_enabled", "ping_target", "ping_count"):
         assert f"speedtest.general.{field}" in ids
 
     # rc.d script wires the daemon and pidfile
@@ -264,6 +270,9 @@ def test_load_config_from_xml(tmp_path):
         <binary_format>ookla</binary_format>
         <server_id>4321</server_id>
         <timeout_seconds>120</timeout_seconds>
+        <ping_enabled>0</ping_enabled>
+        <ping_target>8.8.8.8</ping_target>
+        <ping_count>25</ping_count>
       </general>
     </speedtest>
   </OPNsense>
@@ -277,6 +286,9 @@ def test_load_config_from_xml(tmp_path):
     assert cfg.binary_format == "ookla"
     assert cfg.server_id == "4321"
     assert cfg.timeout_seconds == 120
+    assert cfg.ping_enabled is False
+    assert cfg.ping_target == "8.8.8.8"
+    assert cfg.ping_count == 25
 
     # Missing file / missing section -> defaults
     cfg_default = core.load_config(str(tmp_path / "nope.xml"))
@@ -285,6 +297,9 @@ def test_load_config_from_xml(tmp_path):
     assert cfg_default.binary == core.DEFAULT_BINARY
     assert cfg_default.binary_format == "auto"
     assert cfg_default.server_id == ""
+    assert cfg_default.ping_enabled is True
+    assert cfg_default.ping_target == "1.1.1.1"
+    assert cfg_default.ping_count == 10
 
 
 def test_parse_uint_rejects_non_numeric():
@@ -706,3 +721,167 @@ def test_manage_stats_includes_binary_field(monkeypatch, tmp_path):
     data2 = json.loads((tmp_path / "stats_result.json").read_text())
     assert data2["binary"]["kind"] == "ookla"
     assert data2["binary"]["path"] == bin_path
+
+
+# ---------------------------------------------------------------------------
+# ICMP ping (real latency / packet loss alongside the speedtest binary)
+# ---------------------------------------------------------------------------
+
+PING_OK_OUT = """PING 1.1.1.1 (1.1.1.1): 56 data bytes
+64 bytes from 1.1.1.1: icmp_seq=0 ttl=58 time=10.234 ms
+64 bytes from 1.1.1.1: icmp_seq=1 ttl=58 time=9.981 ms
+
+--- 1.1.1.1 ping statistics ---
+10 packets transmitted, 10 packets received, 0.0% packet loss
+round-trip min/avg/max/stddev = 9.812/10.456/11.203/0.412 ms
+"""
+
+PING_TOTAL_LOSS_OUT = """PING 10.255.255.1 (10.255.255.1): 56 data bytes
+
+--- 10.255.255.1 ping statistics ---
+10 packets transmitted, 0 packets received, 100.0% packet loss
+"""
+
+PING_GARBAGE_OUT = "ping: cannot resolve no.such.host.invalid: Unknown host\n"
+
+
+def _ping_run_factory(stdout, returncode=0, seen=None, raise_exc=None):
+    def fake_run(cmd, capture_output=False, text=False, timeout=None, **kwargs):
+        if seen is not None:
+            seen.append((list(cmd), timeout))
+        if raise_exc is not None:
+            raise raise_exc
+        return _FakeProc(stdout=stdout, returncode=returncode)
+    return fake_run
+
+
+def test_run_ping_parses_freebsd_quiet_output(monkeypatch):
+    seen = []
+    monkeypatch.setattr(core.subprocess, "run", _ping_run_factory(PING_OK_OUT, 0, seen))
+    res = core.run_ping("1.1.1.1", 10)
+    assert res == {
+        "ping_avg_ms": pytest.approx(10.456),
+        "ping_min_ms": pytest.approx(9.812),
+        "ping_max_ms": pytest.approx(11.203),
+        "ping_loss_pct": pytest.approx(0.0),
+    }
+    # subprocess list args, never a shell; default timeout = count + 10
+    assert seen == [(["/sbin/ping", "-c", "10", "-q", "1.1.1.1"], 20)]
+
+
+def test_run_ping_total_loss_case(monkeypatch):
+    # 0 received -> 100.0% loss, no rtt line -> rtt fields None (exit 1 on FreeBSD)
+    monkeypatch.setattr(core.subprocess, "run", _ping_run_factory(PING_TOTAL_LOSS_OUT, 1))
+    res = core.run_ping("10.255.255.1", 10)
+    assert res["ping_loss_pct"] == pytest.approx(100.0)
+    assert res["ping_avg_ms"] is None
+    assert res["ping_min_ms"] is None
+    assert res["ping_max_ms"] is None
+
+
+def test_run_ping_unparseable_or_timeout_returns_none(monkeypatch):
+    monkeypatch.setattr(core.subprocess, "run", _ping_run_factory(PING_GARBAGE_OUT, 2))
+    assert core.run_ping("no.such.host.invalid", 10) is None
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _ping_run_factory("", 0, raise_exc=core.subprocess.TimeoutExpired(cmd="ping", timeout=20)),
+    )
+    assert core.run_ping("1.1.1.1", 10) is None
+    monkeypatch.setattr(
+        core.subprocess, "run",
+        _ping_run_factory("", 0, raise_exc=FileNotFoundError("/sbin/ping")),
+    )
+    assert core.run_ping("1.1.1.1", 10) is None
+
+
+def test_finalize_row_merges_ping_and_keeps_speedtest_fields(monkeypatch):
+    row = core.parse_result_json(OOKLA_SAMPLE)
+    assert "ping_avg_ms" not in row
+
+    # ping disabled -> None fields, speedtest fields untouched, no ping run
+    called = {"n": 0}
+
+    def should_not_run(*a, **k):
+        called["n"] += 1
+        return None
+
+    monkeypatch.setattr(core, "run_ping", should_not_run)
+    cfg_off = core.PluginConfig(ping_enabled=False)
+    out = core.finalize_row(dict(row), cfg_off)
+    assert called["n"] == 0
+    assert all(out[k] is None for k in core.PING_COLUMNS)
+    assert out["download_mbps"] == pytest.approx(116953764 / 125000)
+    assert out["latency_ms"] == pytest.approx(10.8)
+    assert "dl_speed" not in out and "bandwidth" in out["raw"]  # raw untouched
+
+    # ping enabled -> ping fields merged
+    monkeypatch.setattr(core, "run_ping", lambda target, count: {
+        "ping_avg_ms": 12.5, "ping_min_ms": 11.0, "ping_max_ms": 14.0, "ping_loss_pct": 0.0,
+    })
+    cfg_on = core.PluginConfig(ping_enabled=True, ping_target="1.1.1.1", ping_count=10)
+    out2 = core.finalize_row(dict(row), cfg_on)
+    assert out2["ping_avg_ms"] == 12.5
+    assert out2["ping_loss_pct"] == 0.0
+    assert out2["server_name"] == "Comcast Berlin"
+
+    # ping enabled but ping failed -> None fields, speedtest intact
+    monkeypatch.setattr(core, "run_ping", lambda target, count: None)
+    out3 = core.finalize_row(dict(row), cfg_on)
+    assert all(out3[k] is None for k in core.PING_COLUMNS)
+    assert out3["isp"] == "Comcast"
+
+
+def test_ensure_schema_migrates_old_db(tmp_path):
+    import sqlite3 as _sq
+
+    db_file = str(tmp_path / "old.db")
+    # pre-0.1.0-ping schema (no ping_* columns)
+    old = _sq.connect(db_file)
+    old.execute(
+        """CREATE TABLE metrics (
+            id INTEGER PRIMARY KEY, ts INTEGER, ts_iso TEXT, server_id TEXT, server_name TEXT,
+            server_sponsor TEXT, server_host TEXT, distance_km REAL, latency_ms REAL, jitter_ms REAL,
+            min_ms REAL, max_ms REAL, download_mbps REAL, upload_mbps REAL, packet_loss_pct REAL,
+            duration_ms INTEGER, isp TEXT, ip TEXT, raw TEXT)"""
+    )
+    old.execute("INSERT INTO metrics (ts, ts_iso) VALUES (1, 'x')")
+    old.commit()
+    old.close()
+
+    conn = core.db_connect(db_file)  # must run the migration automatically
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(metrics)").fetchall()}
+    assert set(core.PING_COLUMNS) <= cols
+    assert conn.execute("SELECT ts FROM metrics").fetchone()[0] == 1  # data preserved
+    core.ensure_schema(conn)  # idempotent
+    conn.close()
+
+    # fresh DB gets the columns from CREATE TABLE directly
+    conn2 = core.db_connect(str(tmp_path / "new.db"))
+    cols2 = {r[1] for r in conn2.execute("PRAGMA table_info(metrics)").fetchall()}
+    assert set(core.PING_COLUMNS) <= cols2
+    conn2.close()
+
+
+def test_stats_includes_ping_aggregates(tmp_path):
+    db_file = str(tmp_path / "metrics.db")
+    conn = core.db_connect(db_file)
+    row = core.parse_result_json(OOKLA_SAMPLE)
+    row.update({"ping_avg_ms": 12.5, "ping_min_ms": 11.0, "ping_max_ms": 14.0, "ping_loss_pct": 0.0})
+    core.insert_row(conn, row)
+    row2 = core.parse_result_json(SAMPLE_V183)
+    row2.update({"ping_avg_ms": 20.0, "ping_min_ms": 18.0, "ping_max_ms": 22.0, "ping_loss_pct": 10.0})
+    core.insert_row(conn, row2)
+
+    st = core.stats(conn)
+    assert st["avg_ping_ms"] == pytest.approx((12.5 + 20.0) / 2)
+    # min/max are taken over ping_avg_ms (same semantics as latency stats)
+    assert st["min_ping_ms"] == pytest.approx(12.5)
+    assert st["max_ping_ms"] == pytest.approx(20.0)
+    assert st["avg_ping_loss_pct"] == pytest.approx(5.0)
+    assert st["max_ping_loss_pct"] == pytest.approx(10.0)
+
+    # new columns flow through query()
+    q = core.query(conn)
+    assert q["rows"][0]["ping_avg_ms"] is not None
+    assert "ping_loss_pct" in q["rows"][0]
+    conn.close()

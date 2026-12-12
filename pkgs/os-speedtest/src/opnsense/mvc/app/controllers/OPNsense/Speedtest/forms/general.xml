@@ -50,4 +50,26 @@
         <type>text</type>
         <help>Maximum duration of a single test run (30-600 seconds, default: 180).</help>
     </field>
+    <field>
+        <type>header</type>
+        <label>ICMP Ping (latency &amp; packet loss)</label>
+    </field>
+    <field>
+        <id>speedtest.general.ping_enabled</id>
+        <label>Enable ICMP Ping</label>
+        <type>checkbox</type>
+        <help>Additionally measure real ICMP latency and packet loss with /sbin/ping on every test run.</help>
+    </field>
+    <field>
+        <id>speedtest.general.ping_target</id>
+        <label>Ping Target</label>
+        <type>text</type>
+        <help>Hostname or IP to ping (default: 1.1.1.1).</help>
+    </field>
+    <field>
+        <id>speedtest.general.ping_count</id>
+        <label>Ping Count</label>
+        <type>text</type>
+        <help>Number of ICMP echo requests per measurement (1-100, default: 10).</help>
+    </field>
 </form>

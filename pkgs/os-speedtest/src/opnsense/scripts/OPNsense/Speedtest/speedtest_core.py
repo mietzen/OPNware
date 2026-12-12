@@ -38,6 +38,10 @@ DEFAULT_RETENTION_DAYS = 30
 DEFAULT_TIMEOUT_SECONDS = 180
 DEFAULT_QUERY_LIMIT = 1000
 MAX_QUERY_LIMIT = 5000
+DEFAULT_PING_TARGET = "1.1.1.1"
+DEFAULT_PING_COUNT = 10
+MIN_PING_COUNT = 1
+MAX_PING_COUNT = 100
 
 MIN_INTERVAL_MINUTES = 5
 MAX_INTERVAL_MINUTES = 1440
@@ -72,10 +76,18 @@ METRIC_COLUMNS = (
     "upload_mbps",
     "packet_loss_pct",
     "duration_ms",
+    "ping_avg_ms",
+    "ping_min_ms",
+    "ping_max_ms",
+    "ping_loss_pct",
     "isp",
     "ip",
     "raw",
 )
+
+# ICMP ping columns added after the initial 0.1.0 release — ensure_schema()
+# migrates existing databases by ALTER TABLE ADD COLUMN.
+PING_COLUMNS = ("ping_avg_ms", "ping_min_ms", "ping_max_ms", "ping_loss_pct")
 
 # Columns returned to the WebUI (raw JSON blob stays in the DB only).
 QUERY_COLUMNS = tuple(c for c in METRIC_COLUMNS if c != "raw")
@@ -98,6 +110,10 @@ CREATE TABLE IF NOT EXISTS metrics (
     upload_mbps REAL,
     packet_loss_pct REAL,
     duration_ms INTEGER,
+    ping_avg_ms REAL,
+    ping_min_ms REAL,
+    ping_max_ms REAL,
+    ping_loss_pct REAL,
     isp TEXT,
     ip TEXT,
     raw TEXT
@@ -115,6 +131,9 @@ class PluginConfig:
     binary_format: str = "auto"
     server_id: str = ""
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
+    ping_enabled: bool = True
+    ping_target: str = DEFAULT_PING_TARGET
+    ping_count: int = DEFAULT_PING_COUNT
 
 
 def _clamp(value, lo, hi, fallback):
@@ -150,6 +169,9 @@ def load_config(xml_path=CONFIG_XML_PATH):
     cfg.timeout_seconds = _clamp(
         gen.findtext("timeout_seconds"), MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS
     )
+    cfg.ping_enabled = (gen.findtext("ping_enabled") or "1") == "1"
+    cfg.ping_target = (gen.findtext("ping_target") or "").strip() or DEFAULT_PING_TARGET
+    cfg.ping_count = _clamp(gen.findtext("ping_count"), MIN_PING_COUNT, MAX_PING_COUNT, DEFAULT_PING_COUNT)
     return cfg
 
 
@@ -495,6 +517,70 @@ def parse_result_json(raw):
     )
 
 
+# FreeBSD `ping -q` summary lines
+RE_PING_SUMMARY = re.compile(
+    r"(\d+) packets transmitted, (\d+)(?: packets)? received(?:, \+\d+ duplicates)?, ([\d.]+)% packet loss"
+)
+RE_PING_RTT = re.compile(
+    r"(?:round-trip|rtt) min/avg/max/(?:stddev|mdev) = ([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+) ms"
+)
+
+
+def run_ping(target, count=DEFAULT_PING_COUNT, timeout=None):
+    """Run a FreeBSD ICMP ping (`/sbin/ping -c <n> -q <target>`) and parse it.
+
+    Returns {'ping_avg_ms', 'ping_min_ms', 'ping_max_ms', 'ping_loss_pct'} —
+    the rtt fields are None on 100% loss (no rtt summary line). Returns None
+    on subprocess error/timeout or unparseable output. Never uses a shell;
+    the target comes from the validated config (Mask ^[A-Za-z0-9._-]+$).
+    """
+    count = max(MIN_PING_COUNT, min(int(count), MAX_PING_COUNT))
+    if timeout is None:
+        timeout = count + 10  # 1s per packet + slack
+    try:
+        proc = subprocess.run(
+            ["/sbin/ping", "-c", str(count), "-q", str(target)],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+    out = proc.stdout or ""
+    m_loss = RE_PING_SUMMARY.search(out)
+    if not m_loss:
+        # non-zero exit with garbage output (e.g. unknown host) -> no result
+        return None
+    loss = float(m_loss.group(3))
+    m_rtt = RE_PING_RTT.search(out)
+    if m_rtt:
+        mn, avg, mx = float(m_rtt.group(1)), float(m_rtt.group(2)), float(m_rtt.group(3))
+    else:
+        mn = avg = mx = None
+    return {
+        "ping_avg_ms": avg,
+        "ping_min_ms": mn,
+        "ping_max_ms": mx,
+        "ping_loss_pct": loss,
+    }
+
+
+def finalize_row(row, cfg):
+    """Merge ICMP ping results into a parsed speedtest row (both binary kinds).
+
+    Ping fields are None when ping is disabled or the ping failed; the
+    speedtest-binary fields are never touched and raw stays the speedtest
+    JSON only.
+    """
+    if getattr(cfg, "ping_enabled", False):
+        ping_res = run_ping(getattr(cfg, "ping_target", DEFAULT_PING_TARGET), getattr(cfg, "ping_count", DEFAULT_PING_COUNT))
+        row.update(ping_res if ping_res else {k: None for k in PING_COLUMNS})
+    else:
+        row.update({k: None for k in PING_COLUMNS})
+    return row
+
+
 def run_speedtest(cfg, lock_path=None):
     """Run one measurement under an exclusive non-blocking flock.
 
@@ -530,13 +616,24 @@ def run_speedtest(cfg, lock_path=None):
             err = proc.stderr.decode("utf-8", errors="replace").strip()
             raise RuntimeError(f"speedtest exited with code {proc.returncode}: {err[:300]}")
 
-        return parse_result_json(proc.stdout)
+        # speedtest result + optional ICMP ping, merged into one row
+        return finalize_row(parse_result_json(proc.stdout), cfg)
     finally:
         try:
             fcntl.flock(lock_fh, fcntl.LOCK_UN)
         except OSError:
             pass
         lock_fh.close()
+
+
+def ensure_schema(conn):
+    """Idempotent migration: ALTER TABLE metrics adding any missing ping_*
+    columns (databases created by os-speedtest 0.1.0 predate them)."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(metrics)").fetchall()}
+    for col in PING_COLUMNS:
+        if col not in existing:
+            conn.execute(f"ALTER TABLE metrics ADD COLUMN {col} REAL")
+    conn.commit()
 
 
 def db_connect(db_path=None):
@@ -552,6 +649,7 @@ def db_connect(db_path=None):
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.executescript(SCHEMA)
+    ensure_schema(conn)
     return conn
 
 
@@ -611,7 +709,9 @@ def stats(conn):
                AVG(upload_mbps) AS ul_avg, MAX(upload_mbps) AS ul_max, MIN(upload_mbps) AS ul_min,
                AVG(latency_ms) AS lat_avg, MAX(latency_ms) AS lat_max, MIN(latency_ms) AS lat_min,
                AVG(jitter_ms) AS jit_avg, MAX(jitter_ms) AS jit_max,
-               AVG(packet_loss_pct) AS loss_avg, MAX(packet_loss_pct) AS loss_max
+               AVG(packet_loss_pct) AS loss_avg, MAX(packet_loss_pct) AS loss_max,
+               AVG(ping_avg_ms) AS ping_avg, MIN(ping_avg_ms) AS ping_min, MAX(ping_avg_ms) AS ping_max,
+               AVG(ping_loss_pct) AS ping_loss_avg, MAX(ping_loss_pct) AS ping_loss_max
         FROM metrics
         """
     ).fetchone()
@@ -632,5 +732,10 @@ def stats(conn):
         "max_jitter_ms": agg["jit_max"],
         "avg_packet_loss_pct": agg["loss_avg"],
         "max_packet_loss_pct": agg["loss_max"],
+        "avg_ping_ms": agg["ping_avg"],
+        "min_ping_ms": agg["ping_min"],
+        "max_ping_ms": agg["ping_max"],
+        "avg_ping_loss_pct": agg["ping_loss_avg"],
+        "max_ping_loss_pct": agg["ping_loss_max"],
         "binary": _read_binary_info(),
     }

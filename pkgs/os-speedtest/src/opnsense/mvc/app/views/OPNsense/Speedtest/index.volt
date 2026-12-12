@@ -43,6 +43,8 @@
             { key: 'latency_ms',      label: '{{ lang._("Latency ms") }}',    width: '90px',  num: true },
             { key: 'jitter_ms',       label: '{{ lang._("Jitter ms") }}',     width: '90px',  num: true },
             { key: 'packet_loss_pct', label: '{{ lang._("Pkt loss %") }}',   width: '90px',  num: true },
+            { key: 'ping_avg_ms',     label: '{{ lang._("Ping ms") }}',       width: '80px',  num: true },
+            { key: 'ping_loss_pct',   label: '{{ lang._("Ping loss %") }}',   width: '90px',  num: true },
             { key: 'server_name',     label: '{{ lang._("Server") }}',        width: '160px', num: false },
             { key: 'isp',             label: '{{ lang._("ISP") }}',           width: '140px', num: false },
             { key: 'duration_ms',     label: '{{ lang._("Duration s") }}',    width: '90px',  num: true, div: 1000 }
@@ -81,7 +83,9 @@
                     { label: '{{ lang._("Download (Mbps)") }}', data: mk('download_mbps'), borderColor: '#3b9e4d', backgroundColor: 'rgba(59,158,77,0.15)', yAxisID: 'y', tension: 0.25, pointRadius: 2, borderWidth: 2 },
                     { label: '{{ lang._("Upload (Mbps)") }}',   data: mk('upload_mbps'),   borderColor: '#3b82c4', backgroundColor: 'rgba(59,130,196,0.15)', yAxisID: 'y', tension: 0.25, pointRadius: 2, borderWidth: 2 },
                     { label: '{{ lang._("Latency (ms)") }}',    data: mk('latency_ms'),    borderColor: '#e08e0b', backgroundColor: 'rgba(224,142,11,0.12)', yAxisID: 'y1', tension: 0.25, pointRadius: 2, borderWidth: 2 },
-                    { label: '{{ lang._("Packet loss (%)") }}', data: mk('packet_loss_pct'), borderColor: '#d9534f', backgroundColor: 'rgba(217,83,79,0.12)', yAxisID: 'y2', tension: 0.25, pointRadius: 2, borderWidth: 2 }
+                    { label: '{{ lang._("Ping avg (ms)") }}',   data: mk('ping_avg_ms'),   borderColor: '#b48ae0', backgroundColor: 'rgba(180,138,224,0.10)', yAxisID: 'y1', tension: 0.25, pointRadius: 2, borderWidth: 1.5, borderDash: [6, 4] },
+                    { label: '{{ lang._("Packet loss (%)") }}', data: mk('packet_loss_pct'), borderColor: '#d9534f', backgroundColor: 'rgba(217,83,79,0.12)', yAxisID: 'y2', tension: 0.25, pointRadius: 2, borderWidth: 2 },
+                    { label: '{{ lang._("Ping loss (%)") }}',   data: mk('ping_loss_pct'), borderColor: '#e06c9f', backgroundColor: 'rgba(224,108,159,0.10)', yAxisID: 'y2', tension: 0.25, pointRadius: 2, borderWidth: 1.5, borderDash: [6, 4] }
                 ]
             };
             const options = {
