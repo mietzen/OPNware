@@ -104,7 +104,7 @@ def test_package_structure_and_xml_valid():
     assert cfg["plugin"]["opnsense_version"] == "26.7"
     assert cfg["pkg_manifest"]["name"] == "speedtest"
     assert cfg["pkg_manifest"]["origin"] == "opnware/os-speedtest"
-    assert cfg["pkg_manifest"]["version"] == "0.2.1"
+    assert cfg["pkg_manifest"]["version"] == "0.2.2"
     deps = cfg["pkg_manifest"]["deps"]
     assert deps["speedtest-go"]["origin"] == "opnware/speedtest-go"
     assert deps["speedtest-go"]["version"] == ">=1.8.3"

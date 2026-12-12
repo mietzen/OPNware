@@ -220,16 +220,7 @@
                     : '<span class="label label-default">{{ lang._("stopped") }}</span>';
                 $('#st-service-badge').html(badge);
             });
-            $.getJSON('/api/speedtest/metrics/stats', function (st) {
-                if (!st || st.status !== 'ok') { return; }
-                const b = st.binary;
-                if (b && b.kind) {
-                    $('#st-binary').text(b.kind + (b.version ? ' ' + b.version : '') + ' (' + (b.path || '') + ')');
-                } else {
-                    $('#st-binary').text('{{ lang._("binary not detected") }}');
-                }
-                $('#st-schedule').text('cron: ' + (st.schedule || '?'));
-            });
+
         }
 
         // Build the table head (sortable + resizable)
@@ -329,8 +320,6 @@
         <div class="st-status">
             <span id="st-service-badge"><i class="fa fa-spinner fa-pulse"></i></span>
             <span id="st-status"></span>
-            <span id="st-schedule" class="text-muted"></span>
-            <span id="st-binary" class="text-muted"></span>
         </div>
     </div>
     <div class="st-chart-wrap">
