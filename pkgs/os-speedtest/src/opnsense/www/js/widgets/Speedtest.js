@@ -9,14 +9,23 @@ export default class Speedtest extends BaseTableWidget {
     }
 
     getGridOptions() {
-        return { sizeToContent: 650 };
+        return { sizeToContent: 480 };
     }
 
     getMarkup() {
         const $table = this.createTable('speedtestWidgetTable', {
             headerPosition: 'left'
         });
-        return $('<div id="speedtest-widget-container"></div>').append($table);
+        // fixed layout + wrapping so the widget never overflows at any grid size
+        const $c = $('<div id="speedtest-widget-container"></div>').append($table);
+        $c.append(`<style>
+            #speedtest-widget-container table { width: 100%; table-layout: fixed; }
+            #speedtest-widget-container td { overflow-wrap: anywhere; }
+            #speedtest-widget-container .st-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; width: 100%; }
+            #speedtest-widget-container .st-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+            #speedtest-widget-container .label { white-space: nowrap; font-size: 11px; }
+        </style>`);
+        return $c;
     }
 
     esc(str) {
@@ -57,7 +66,7 @@ export default class Speedtest extends BaseTableWidget {
 
         const title = this.translations.title || 'Speedtest';
         const summaryHeader = `
-            <div style="display:flex; justify-content:space-between; align-items:center; width:100%;">
+            <div class="st-row" style="justify-content:space-between;">
                 <a href="/ui/speedtest/monitor" style="font-weight:bold;"><i class="fa fa-tachometer"></i> ${this.esc(title)}</a>
                 ${statusBadge}
             </div>
@@ -69,17 +78,17 @@ export default class Speedtest extends BaseTableWidget {
         if (last) {
             const when = last.ts ? new Date(last.ts * 1000).toLocaleString() : (last.ts_iso || '--');
             lastRow = `
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; width:100%; font-size:12px;">
+                <div class="st-row" style="font-size:12px; justify-content:space-between;">
                     <span>
                         <a href="/ui/speedtest/monitor"><i class="fa fa-clock-o"></i> ${this.esc(when)}</a>
                         <span class="text-muted">${this.esc(last.server_name || '')}${last.server_id ? ' (' + this.esc(last.server_id) + ')' : ''}</span>
                     </span>
-                    <span style="white-space:nowrap;">
+                    <span class="st-badges">
                         <span class="label label-success" title="Download">▼ ${this.fmtNum(last.download_mbps)} Mbps</span>
                         <span class="label label-info" title="Upload">▲ ${this.fmtNum(last.upload_mbps)} Mbps</span>
                         <span class="label label-warning" title="Latency">${this.fmtNum(last.latency_ms)} ms</span>
                         <span class="label label-default" title="ICMP ping avg">ping ${this.fmtNum(last.ping_avg_ms)} ms</span>
-                        <span class="label label-danger" title="Packet loss">loss ${this.fmtNum(last.packet_loss_pct, 1)}% / ping ${this.fmtNum(last.ping_loss_pct, 1)}%</span>
+                        <span class="label label-danger" title="Packet loss (ICMP ping)">loss ${this.fmtNum(last.ping_loss_pct, 1)}%</span>
                     </span>
                 </div>
             `;
@@ -94,9 +103,9 @@ export default class Speedtest extends BaseTableWidget {
 
         // 24h avg/max row from stats aggregates
         const aggRow = `
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; width:100%; font-size:12px;">
+            <div class="st-row" style="font-size:12px; justify-content:space-between;">
                 <span class="text-muted"><i class="fa fa-bar-chart"></i> 24h avg / max</span>
-                <span style="white-space:nowrap;">
+                <span class="st-badges">
                     <span title="Download avg / max (24h)">▼ ${this.fmtNum(st.avg_download_mbps_24h)} / ${this.fmtNum(st.max_download_mbps_24h)} Mbps</span>
                     &nbsp;
                     <span title="Upload avg / max (24h)">▲ ${this.fmtNum(st.avg_upload_mbps_24h)} / ${this.fmtNum(st.max_upload_mbps_24h)} Mbps</span>
@@ -110,9 +119,9 @@ export default class Speedtest extends BaseTableWidget {
         // Footer: schedule + binary
         const b = st.binary || {};
         const footerRow = `
-            <div style="display:flex; justify-content:space-between; align-items:center; width:100%; font-size:11px;" class="text-muted">
+            <div class="st-row text-muted" style="font-size:11px; justify-content:space-between;">
                 <span><i class="fa fa-calendar"></i> cron: ${this.esc(st.schedule || '?')}</span>
-                <span><i class="fa fa-cog"></i> ${this.esc(b.kind || '?')}${b.version ? ' ' + this.esc(b.version) : ''}</span>
+                <span title="${this.esc((b.kind || '?') + (b.version ? ' ' + b.version : '') + (b.path ? ' (' + b.path + ')' : ''))}"><i class="fa fa-cog"></i> ${this.esc(b.kind || '?')}</span>
             </div>
         `;
         super.updateTable('speedtestWidgetTable', [[footerRow]], 'footer');

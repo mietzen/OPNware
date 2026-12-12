@@ -104,7 +104,7 @@ def test_package_structure_and_xml_valid():
     assert cfg["plugin"]["opnsense_version"] == "26.7"
     assert cfg["pkg_manifest"]["name"] == "speedtest"
     assert cfg["pkg_manifest"]["origin"] == "opnware/os-speedtest"
-    assert cfg["pkg_manifest"]["version"] == "0.2.6"
+    assert cfg["pkg_manifest"]["version"] == "0.2.7"
     deps = cfg["pkg_manifest"]["deps"]
     assert deps["speedtest-go"]["origin"] == "opnware/speedtest-go"
     assert deps["speedtest-go"]["version"] == ">=1.8.3"
@@ -1445,12 +1445,27 @@ def test_lobby_widget_metadata_and_js():
     js = js_path.read_text()
     assert "extends BaseTableWidget" in js
     assert "speedtestWidgetTable" in js
-    assert "sizeToContent: 650" in js
+    assert "sizeToContent: 480" in js
     assert "/api/speedtest/service/status" in js
     assert "/api/speedtest/metrics/stats" in js
     assert "/ui/speedtest/monitor" in js
     assert "dataChanged(" in js and "updateTable(" in js
     assert "st.last" in js and "st.schedule" in js and "24h" in js
+
+
+def test_lobby_widget_scales_without_clipping():
+    js = (SRC_DIR / "opnsense" / "www" / "js" / "widgets" / "Speedtest.js").read_text()
+    # fixed layout + wrapping rows so badges never overflow the widget box
+    assert "table-layout: fixed" in js
+    assert "overflow-wrap: anywhere" in js
+    assert "flex-wrap: wrap" in js
+    assert 'class="st-row' in js
+    assert 'class="st-badges' in js
+    # loss badge is ICMP ping loss only, never the racy speedtest PLOSS
+    assert "last.ping_loss_pct" in js
+    assert "last.packet_loss_pct" not in js
+    # footer shows only the binary kind; full version/path stays in the tooltip
+    assert "loss ${this.fmtNum(last.ping_loss_pct, 1)}%" in js
 
 
 def test_stats_24h_aggregates(tmp_path):
