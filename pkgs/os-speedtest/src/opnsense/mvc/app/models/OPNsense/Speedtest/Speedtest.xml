@@ -10,7 +10,7 @@
             </enabled>
             <schedule type="TextField">
                 <default>0 * * * *</default>
-                <Mask>^[0-9*/,\- ]+$</Mask>
+                <Mask>/^[0-9*\/,\- ]+$/</Mask>
                 <ValidationMessage>Enter a 5-field cron expression, e.g. */15 * * * * or 0 3 * * *</ValidationMessage>
                 <required>Y</required>
             </schedule>
@@ -23,7 +23,7 @@
             </retention_days>
             <binary type="TextField">
                 <default>/usr/local/bin/speedtest-go</default>
-                <Mask>^/[A-Za-z0-9._/-]+$</Mask>
+                <Mask>/^\/[A-Za-z0-9._\/-]+$/</Mask>
                 <ValidationMessage>Binary path must be an absolute path (letters, digits, dot, underscore, dash, slash only).</ValidationMessage>
                 <required>Y</required>
             </binary>
@@ -52,7 +52,7 @@
             </ping_enabled>
             <ping_target type="TextField">
                 <default>1.1.1.1</default>
-                <Mask>^[A-Za-z0-9._-]+$</Mask>
+                <Mask>/^[A-Za-z0-9._-]+$/</Mask>
                 <ValidationMessage>Ping target must be a hostname or IP (letters, digits, dot, underscore, dash only).</ValidationMessage>
                 <required>Y</required>
             </ping_target>

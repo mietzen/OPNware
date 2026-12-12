@@ -104,7 +104,7 @@ def test_package_structure_and_xml_valid():
     assert cfg["plugin"]["opnsense_version"] == "26.7"
     assert cfg["pkg_manifest"]["name"] == "speedtest"
     assert cfg["pkg_manifest"]["origin"] == "opnware/os-speedtest"
-    assert cfg["pkg_manifest"]["version"] == "0.2.0"
+    assert cfg["pkg_manifest"]["version"] == "0.2.1"
     deps = cfg["pkg_manifest"]["deps"]
     assert deps["speedtest-go"]["origin"] == "opnware/speedtest-go"
     assert deps["speedtest-go"]["version"] == ">=1.8.3"
@@ -132,15 +132,30 @@ def test_package_structure_and_xml_valid():
     # Feature A: interval_minutes replaced by a masked cron schedule field
     assert gen.find("interval_minutes") is None, "interval_minutes must be gone (replaced by schedule)"
     assert gen.find("schedule").findtext("default") == "0 * * * *"
-    assert gen.find("schedule").findtext("Mask") == "^[0-9*/,\\- ]+$"
+    # OPNsense feeds <Mask> straight into Phalcon's Regex validator, which needs
+    # PCRE delimiters — an undelimited mask makes preg_match fail, so EVERY value
+    # is rejected (the */15 * * * * bug). Masks must be delimited and match samples.
+    import re as _re
+    mask_expect = {
+        "schedule": ("/^[0-9*\\/,\\- ]+$/", ["*/15 * * * *", "0 3 * * *", "0,30 9-17 * * 1-5"], ["*/15 * * *; x", "a b c d e f g"]),
+        "ping_target": ("/^[A-Za-z0-9._-]+$/", ["1.1.1.1", "gw.example.com"], ["1.1.1.1;id", "a b"]),
+        "binary": ("/^\\/[A-Za-z0-9._\\/-]+$/", ["/usr/local/bin/speedtest-go"], ["usr/bin/x", "../etc/passwd"]),
+    }
+    for field, (mask, goods, bads) in mask_expect.items():
+        actual = gen.find(field).findtext("Mask")
+        assert actual == mask, f"{field} mask {actual!r} != {mask!r}"
+        assert actual.startswith("/") and actual.endswith("/"), "mask must be PCRE-delimited"
+        inner = actual[1:-1]
+        for g in goods:
+            assert _re.match(inner, g), (field, g)
+        for b in bads:
+            assert not _re.match(inner, b), (field, b)
     assert gen.find("schedule").findtext("ValidationMessage")
     assert gen.find("ping_target").findtext("default") == "1.1.1.1"
-    assert gen.find("ping_target").findtext("Mask") == "^[A-Za-z0-9._-]+$"
     assert gen.find("ping_count").findtext("MinimumValue") == "1"
     assert gen.find("ping_count").findtext("MaximumValue") == "100"
     assert gen.find("binary").findtext("default") == "/usr/local/bin/speedtest-go"
     # A2: binary path is masked to absolute paths
-    assert gen.find("binary").findtext("Mask") == "^/[A-Za-z0-9._/-]+$"
     assert gen.find("binary").findtext("ValidationMessage")
     # B1: binary_format OptionField with default auto
     bfmt = gen.find("binary_format")
