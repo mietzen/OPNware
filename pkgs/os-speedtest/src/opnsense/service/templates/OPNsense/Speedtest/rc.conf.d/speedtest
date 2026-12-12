@@ -1,0 +1,5 @@
+{% if helpers.exists('OPNsense.speedtest.general.enabled') and OPNsense.speedtest.general.enabled == '1' %}
+speedtest_enable="YES"
+{% else %}
+speedtest_enable="NO"
+{% endif %}

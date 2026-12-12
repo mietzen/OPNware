@@ -1,0 +1,9 @@
+<menu>
+    <Services>
+        <Speedtest VisibleName="Speedtest" cssClass="fa fa-tachometer fa-fw">
+            <Monitor VisibleName="Monitor" url="/ui/speedtest" order="10"/>
+            <Settings VisibleName="Settings" url="/ui/speedtest/general" order="20"/>
+            <LogFile VisibleName="Log File" url="/ui/diagnostics/log/core/speedtest" order="30"/>
+        </Speedtest>
+    </Services>
+</menu>

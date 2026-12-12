@@ -1,0 +1,47 @@
+<form>
+    <field>
+        <type>header</type>
+        <label>Speedtest Monitor</label>
+    </field>
+    <field>
+        <id>speedtest.general.enabled</id>
+        <label>Enable Speedtest</label>
+        <type>checkbox</type>
+        <help>Enable the periodic ISP connection measurement daemon.</help>
+    </field>
+    <field>
+        <id>speedtest.general.interval_minutes</id>
+        <label>Interval (Minutes)</label>
+        <type>text</type>
+        <help>How often a speed test runs (5-1440 minutes, default: 60).</help>
+    </field>
+    <field>
+        <id>speedtest.general.retention_days</id>
+        <label>Retention (Days)</label>
+        <type>text</type>
+        <help>Automatically purge measurements older than this many days (default: 30).</help>
+    </field>
+    <field>
+        <type>header</type>
+        <label>speedtest-go Binary</label>
+    </field>
+    <field>
+        <id>speedtest.general.binary</id>
+        <label>Binary Path</label>
+        <type>text</type>
+        <help>Path to the speedtest-go binary (default: /usr/local/bin/speedtest-go).</help>
+    </field>
+    <field>
+        <id>speedtest.general.server_id</id>
+        <label>Server ID</label>
+        <type>text</type>
+        <hint>empty = automatic</hint>
+        <help>Optional speedtest.net server ID to test against. Leave empty for automatic server selection.</help>
+    </field>
+    <field>
+        <id>speedtest.general.timeout_seconds</id>
+        <label>Timeout (Seconds)</label>
+        <type>text</type>
+        <help>Maximum duration of a single test run (30-600 seconds, default: 180).</help>
+    </field>
+</form>

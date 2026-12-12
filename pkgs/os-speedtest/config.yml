@@ -1,0 +1,26 @@
+---
+build_config:
+  include: {}
+plugin:
+  opnsense_version: "26.7"
+  tier: 3
+pkg_manifest:
+  name: speedtest
+  origin: opnware/os-speedtest
+  version: '0.1.0'
+  comment: ISP connection monitor (download/upload/latency/packet loss) with graph and table WebUI
+  www: https://github.com/mietzen/OPNware
+  maintainer: github.nstein@mailbox.org
+  prefix: /usr/local
+  licenselogic: single
+  licenses:
+    - MIT
+  desc: |
+    OPNware os-speedtest periodically measures the ISP connection with
+    speedtest-go (download, upload, latency, jitter, packet loss), stores the
+    results in a local SQLite database, and visualizes them as a graph and a
+    sortable table in the OPNsense WebUI.
+  deps:
+    speedtest-go:
+      origin: opnware/speedtest-go
+      version: '>=1.8.3'
