@@ -24,6 +24,7 @@ class SpeedtestDaemon:
     def __init__(self):
         self._stop = False
         self._reload = False
+        self._sched_warned = False
         self._cfg = core.load_config()
 
     def _log(self, level, msg):
@@ -72,19 +73,35 @@ class SpeedtestDaemon:
         ul = f"{row['upload_mbps']:.2f}" if row["upload_mbps"] is not None else "?"
         lat = f"{row['latency_ms']:.1f}" if row["latency_ms"] is not None else "?"
         loss = f"{row['packet_loss_pct']:.2f}" if row["packet_loss_pct"] is not None else "?"
+        srv = row["server_name"] or "auto"
+        srv_id = row.get("server_id") or "?"
         self._log(
             "info",
             f"test done: dl={dl} Mbps ul={ul} Mbps latency={lat} ms loss={loss}% "
-            f"server={row['server_name'] or row['server_id'] or 'auto'} ({row['ts_iso']})",
+            f"server={srv} (id={srv_id}) ({row['ts_iso']})",
         )
         if deleted:
             self._log("info", f"pruned {deleted} rows older than {cfg.retention_days} days")
         return row
 
+    def _validated_schedule(self):
+        """Return the configured cron expression, falling back to hourly once."""
+        try:
+            core.parse_cron(self._cfg.schedule)
+            return self._cfg.schedule
+        except ValueError as exc:
+            if not self._sched_warned:
+                self._log(
+                    "error",
+                    f"invalid schedule '{self._cfg.schedule}': {exc}, falling back to hourly",
+                )
+                self._sched_warned = True
+            return core.DEFAULT_SCHEDULE
+
     def loop(self):
         self._log(
             "info",
-            f"os-speedtest daemon started (interval={self._cfg.interval_minutes} min, "
+            f"os-speedtest daemon started (schedule='{self._cfg.schedule}', "
             f"binary={self._cfg.binary}, server={self._cfg.server_id or 'auto'})",
         )
         # Validate + detect the configured binary up front so a misconfigured
@@ -97,12 +114,16 @@ class SpeedtestDaemon:
         # Always measure once right at startup so the UI has data immediately.
         self.run_once()
         while not self._stop:
-            interval_sec = self._cfg.interval_minutes * 60
+            expr = self._validated_schedule()
+            next_ts = core.next_cron(expr, time.time())
+            self._log(
+                "info",
+                f"next run at {datetime.fromtimestamp(next_ts).strftime('%Y-%m-%d %H:%M:%S')} "
+                f"(schedule '{expr}')",
+            )
             # Sleep in 1s slices so SIGTERM/SIGINT/SIGHUP stay responsive.
-            slept = 0
-            while slept < interval_sec and not self._stop:
+            while not self._stop and time.time() < next_ts:
                 time.sleep(1)
-                slept += 1
                 if self._reload:
                     break
             if self._stop:

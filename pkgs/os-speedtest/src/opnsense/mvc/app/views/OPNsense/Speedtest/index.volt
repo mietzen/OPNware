@@ -174,7 +174,10 @@
                 for (let c = 0; c < COLUMNS.length; c++) {
                     const col = COLUMNS[c];
                     let v = r[col.key];
-                    if (col.num) {
+                    if (col.key === 'server_name') {
+                        v = (r.server_name || '?') + (r.server_id ? ' (' + r.server_id + ')' : '');
+                        html += '<td>' + escHtml(v) + '</td>';
+                    } else if (col.num) {
                         v = (v === null || v === undefined) ? null : v / (col.div || 1);
                         html += '<td style="text-align:right;">' + escHtml(fmt(v)) + '</td>';
                     } else {
@@ -225,6 +228,7 @@
                 } else {
                     $('#st-binary').text('{{ lang._("binary not detected") }}');
                 }
+                $('#st-schedule').text('cron: ' + (st.schedule || '?'));
             });
         }
 
@@ -325,6 +329,7 @@
         <div class="st-status">
             <span id="st-service-badge"><i class="fa fa-spinner fa-pulse"></i></span>
             <span id="st-status"></span>
+            <span id="st-schedule" class="text-muted"></span>
             <span id="st-binary" class="text-muted"></span>
         </div>
     </div>
