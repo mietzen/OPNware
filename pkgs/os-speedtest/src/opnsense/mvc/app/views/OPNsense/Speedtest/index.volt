@@ -78,13 +78,22 @@
             const mk = function (key) {
                 return pts.map(function (p) { return { x: p.x, y: p.y[key] }; });
             };
+            // speedtest-go reports packet loss as N/A (null) when its background
+            // PLOSS analyzer did not finish — fall back to the ICMP ping loss
+            // so the loss series never goes empty.
+            const mkLoss = function () {
+                return pts.map(function (p) {
+                    const v = p.y.packet_loss_pct;
+                    return { x: p.x, y: (v === null || v === undefined) ? p.y.ping_loss_pct : v };
+                });
+            };
             const data = {
                 datasets: [
                     { label: '{{ lang._("Download (Mbps)") }}', data: mk('download_mbps'), borderColor: '#3b9e4d', backgroundColor: 'rgba(59,158,77,0.15)', yAxisID: 'y', tension: 0.25, pointRadius: 2, borderWidth: 2 },
                     { label: '{{ lang._("Upload (Mbps)") }}',   data: mk('upload_mbps'),   borderColor: '#3b82c4', backgroundColor: 'rgba(59,130,196,0.15)', yAxisID: 'y', tension: 0.25, pointRadius: 2, borderWidth: 2 },
                     { label: '{{ lang._("Latency (ms)") }}',    data: mk('latency_ms'),    borderColor: '#e08e0b', backgroundColor: 'rgba(224,142,11,0.12)', yAxisID: 'y1', tension: 0.25, pointRadius: 2, borderWidth: 2 },
                     { label: '{{ lang._("Ping avg (ms)") }}',   data: mk('ping_avg_ms'),   borderColor: '#b48ae0', backgroundColor: 'rgba(180,138,224,0.10)', yAxisID: 'y1', tension: 0.25, pointRadius: 2, borderWidth: 1.5, borderDash: [6, 4] },
-                    { label: '{{ lang._("Packet loss (%)") }}', data: mk('packet_loss_pct'), borderColor: '#d9534f', backgroundColor: 'rgba(217,83,79,0.12)', yAxisID: 'y2', tension: 0.25, pointRadius: 2, borderWidth: 2 },
+                    { label: '{{ lang._("Packet loss (%)") }}', data: mkLoss(), borderColor: '#d9534f', backgroundColor: 'rgba(217,83,79,0.12)', yAxisID: 'y2', tension: 0.25, pointRadius: 2, borderWidth: 2 },
                     { label: '{{ lang._("Ping loss (%)") }}',   data: mk('ping_loss_pct'), borderColor: '#e06c9f', backgroundColor: 'rgba(224,108,159,0.10)', yAxisID: 'y2', tension: 0.25, pointRadius: 2, borderWidth: 1.5, borderDash: [6, 4] }
                 ]
             };

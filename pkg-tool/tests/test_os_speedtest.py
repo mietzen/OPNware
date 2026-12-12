@@ -104,7 +104,7 @@ def test_package_structure_and_xml_valid():
     assert cfg["plugin"]["opnsense_version"] == "26.7"
     assert cfg["pkg_manifest"]["name"] == "speedtest"
     assert cfg["pkg_manifest"]["origin"] == "opnware/os-speedtest"
-    assert cfg["pkg_manifest"]["version"] == "0.2.2"
+    assert cfg["pkg_manifest"]["version"] == "0.2.3"
     deps = cfg["pkg_manifest"]["deps"]
     assert deps["speedtest-go"]["origin"] == "opnware/speedtest-go"
     assert deps["speedtest-go"]["version"] == ">=1.8.3"
@@ -1381,6 +1381,13 @@ def test_manage_test_now_result_carries_server_fields(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 # Feature B: Lobby dashboard widget
 # ---------------------------------------------------------------------------
+
+
+def test_monitor_chart_loss_falls_back_to_ping_loss():
+    volt = (PKG_DIR / "src/opnsense/mvc/app/views/OPNsense/Speedtest/index.volt").read_text()
+    assert "mkLoss" in volt
+    assert "data: mkLoss()" in volt  # Packet loss dataset uses the fallback
+    assert "ping_loss_pct" in volt
 
 
 def test_lobby_widget_metadata_and_js():
