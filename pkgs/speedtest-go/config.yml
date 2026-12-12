@@ -1,0 +1,24 @@
+---
+build_config:
+  include: {}
+content:
+  repo: 'https://github.com/showwin/speedtest-go'
+  version: '1.8.3'
+pkg_manifest:
+  name: speedtest-go
+  origin: opnware/speedtest-go
+  version: '1.8.3'
+  comment: speedtest-go internet speed test CLI (upstream FreeBSD binary)
+  www: https://github.com/showwin/speedtest-go
+  maintainer: github.nstein@mailbox.org
+  prefix: /usr/local
+  licenselogic: single
+  licenses:
+    - APACHE20
+  desc: |
+    Verbatim redistribution of the upstream speedtest-go GitHub release
+    binary for FreeBSD 15 amd64 (showwin/speedtest-go, Apache-2.0).
+    build.sh downloads the pinned release asset, verifies its sha256,
+    checks the ELF is FreeBSD-branded, and stages the binary at
+    /usr/local/bin/speedtest-go with the upstream LICENSE and a SOURCE
+    note under /usr/local/share/doc/speedtest-go/.

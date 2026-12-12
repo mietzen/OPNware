@@ -1,0 +1,11 @@
+<acl>
+    <page-services-speedtest>
+        <name>Services: Speedtest ISP Monitor</name>
+        <patterns>
+            <pattern>ui/speedtest/*</pattern>
+            <pattern>api/speedtest/*</pattern>
+            <pattern>ui/diagnostics/log/core/speedtest</pattern>
+            <pattern>api/diagnostics/log/core/speedtest/*</pattern>
+        </patterns>
+    </page-services-speedtest>
+</acl>

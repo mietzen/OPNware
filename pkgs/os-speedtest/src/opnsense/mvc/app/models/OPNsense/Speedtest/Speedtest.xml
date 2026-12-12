@@ -1,0 +1,69 @@
+<model>
+    <mount>//OPNsense/speedtest</mount>
+    <version>1.0.0</version>
+    <description>OPNware Speedtest ISP Connection Monitor Configuration</description>
+    <items>
+        <general>
+            <enabled type="BooleanField">
+                <default>1</default>
+                <required>Y</required>
+            </enabled>
+            <interval_minutes type="IntegerField">
+                <default>60</default>
+                <MinimumValue>5</MinimumValue>
+                <MaximumValue>1440</MaximumValue>
+                <ValidationMessage>Interval must be between 5 and 1440 minutes.</ValidationMessage>
+                <required>Y</required>
+            </interval_minutes>
+            <retention_days type="IntegerField">
+                <default>30</default>
+                <MinimumValue>1</MinimumValue>
+                <MaximumValue>3650</MaximumValue>
+                <ValidationMessage>Retention days must be between 1 and 3650.</ValidationMessage>
+                <required>Y</required>
+            </retention_days>
+            <binary type="TextField">
+                <default>/usr/local/bin/speedtest-go</default>
+                <Mask>^/[A-Za-z0-9._/-]+$</Mask>
+                <ValidationMessage>Binary path must be an absolute path (letters, digits, dot, underscore, dash, slash only).</ValidationMessage>
+                <required>Y</required>
+            </binary>
+            <binary_format type="OptionField">
+                <default>auto</default>
+                <required>Y</required>
+                <OptionValues>
+                    <auto>Auto-detect</auto>
+                    <speedtest-go>speedtest-go</speedtest-go>
+                    <ookla>Ookla (official CLI)</ookla>
+                </OptionValues>
+            </binary_format>
+            <server_id type="TextField">
+                <required>N</required>
+            </server_id>
+            <timeout_seconds type="IntegerField">
+                <default>180</default>
+                <MinimumValue>30</MinimumValue>
+                <MaximumValue>600</MaximumValue>
+                <ValidationMessage>Timeout must be between 30 and 600 seconds.</ValidationMessage>
+                <required>Y</required>
+            </timeout_seconds>
+            <ping_enabled type="BooleanField">
+                <default>1</default>
+                <required>Y</required>
+            </ping_enabled>
+            <ping_target type="TextField">
+                <default>1.1.1.1</default>
+                <Mask>^[A-Za-z0-9._-]+$</Mask>
+                <ValidationMessage>Ping target must be a hostname or IP (letters, digits, dot, underscore, dash only).</ValidationMessage>
+                <required>Y</required>
+            </ping_target>
+            <ping_count type="IntegerField">
+                <default>10</default>
+                <MinimumValue>1</MinimumValue>
+                <MaximumValue>100</MaximumValue>
+                <ValidationMessage>Ping count must be between 1 and 100.</ValidationMessage>
+                <required>Y</required>
+            </ping_count>
+        </general>
+    </items>
+</model>
