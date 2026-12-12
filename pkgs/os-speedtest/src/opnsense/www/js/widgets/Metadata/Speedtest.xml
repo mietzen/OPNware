@@ -1,0 +1,15 @@
+<metadata>
+    <speedtest>
+        <filename>Speedtest.js</filename>
+        <link>/ui/speedtest/monitor</link>
+        <endpoints>
+            <endpoint>/api/speedtest/service/status</endpoint>
+            <endpoint>/api/speedtest/metrics/stats</endpoint>
+        </endpoints>
+        <translations>
+            <title>Speedtest</title>
+            <running>Running</running>
+            <stopped>Stopped</stopped>
+        </translations>
+    </speedtest>
+</metadata>

@@ -7,8 +7,8 @@ plugin:
 pkg_manifest:
   name: speedtest
   origin: opnware/os-speedtest
-  version: '0.1.0'
-  comment: ISP connection monitor (download/upload/latency/packet loss) with graph and table WebUI
+  version: '0.2.0'
+  comment: ISP connection monitor (download/upload/latency/packet loss) with cron schedule, graph and table WebUI, and Lobby widget
   www: https://github.com/mietzen/OPNware
   maintainer: github.nstein@mailbox.org
   prefix: /usr/local
@@ -16,10 +16,11 @@ pkg_manifest:
   licenses:
     - MIT
   desc: |
-    OPNware os-speedtest periodically measures the ISP connection with
-    speedtest-go (download, upload, latency, jitter, packet loss), stores the
-    results in a local SQLite database, and visualizes them as a graph and a
-    sortable table in the OPNsense WebUI.
+    OPNware os-speedtest measures the ISP connection on a cron schedule with
+    speedtest-go or the official Ookla CLI (download, upload, latency, jitter,
+    packet loss, plus real ICMP ping), stores the results in a local SQLite
+    database, and visualizes them as a graph and a sortable table in the
+    OPNsense WebUI plus a Lobby dashboard widget.
   deps:
     speedtest-go:
       origin: opnware/speedtest-go

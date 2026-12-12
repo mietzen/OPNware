@@ -196,9 +196,10 @@ def _cmd_query(argv):
 
 def _cmd_stats(argv):
     request_id, _params = _resolve_request("stats", argv)
+    cfg = core.load_config()
     conn = core.db_connect()
     try:
-        st = core.stats(conn)
+        st = core.stats(conn, schedule=cfg.schedule)
     finally:
         conn.close()
     st["db_size_bytes"] = os.path.getsize(core.DB_PATH) if os.path.exists(core.DB_PATH) else 0
@@ -247,6 +248,8 @@ def _cmd_test_now(argv):
     _emit_result("test-now", {
         "status": "ok",
         "message": "speedtest completed",
+        "server_id": row.get("server_id"),
+        "server_name": row.get("server_name"),
         "row": {k: row.get(k) for k in core.QUERY_COLUMNS},
     }, request_id=request_id)
 

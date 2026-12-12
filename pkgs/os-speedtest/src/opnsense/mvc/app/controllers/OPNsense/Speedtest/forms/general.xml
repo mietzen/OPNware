@@ -10,10 +10,10 @@
         <help>Enable the periodic ISP connection measurement daemon.</help>
     </field>
     <field>
-        <id>speedtest.general.interval_minutes</id>
-        <label>Interval (Minutes)</label>
+        <id>speedtest.general.schedule</id>
+        <label>Schedule (cron)</label>
         <type>text</type>
-        <help>How often a speed test runs (5-1440 minutes, default: 60).</help>
+        <help>5-field cron expression for test runs, e.g. */15 * * * * (every 15 min), 0 * * * * (hourly, default), 0 3 * * * (daily at 03:00).</help>
     </field>
     <field>
         <id>speedtest.general.retention_days</id>

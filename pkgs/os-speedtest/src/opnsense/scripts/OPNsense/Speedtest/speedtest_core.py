@@ -33,7 +33,7 @@ LOCK_FILE = f"{RUN_DIR}/test.lock"
 # side reads them instead of trusting raw stdout). See result_path().
 
 DEFAULT_BINARY = "/usr/local/bin/speedtest-go"
-DEFAULT_INTERVAL_MINUTES = 60
+DEFAULT_SCHEDULE = "0 * * * *"  # hourly
 DEFAULT_RETENTION_DAYS = 30
 DEFAULT_TIMEOUT_SECONDS = 180
 DEFAULT_QUERY_LIMIT = 1000
@@ -43,12 +43,11 @@ DEFAULT_PING_COUNT = 10
 MIN_PING_COUNT = 1
 MAX_PING_COUNT = 100
 
-MIN_INTERVAL_MINUTES = 5
-MAX_INTERVAL_MINUTES = 1440
 MIN_RETENTION_DAYS = 1
 MAX_RETENTION_DAYS = 3650
 MIN_TIMEOUT_SECONDS = 30
 MAX_TIMEOUT_SECONDS = 600
+MAX_LEGACY_INTERVAL_MINUTES = 1440
 
 BINARY_FORMATS = ("auto", "speedtest-go", "ookla")
 
@@ -137,7 +136,7 @@ class SpeedtestError(RuntimeError):
 @dataclass
 class PluginConfig:
     enabled: bool = True
-    interval_minutes: int = DEFAULT_INTERVAL_MINUTES
+    schedule: str = DEFAULT_SCHEDULE
     retention_days: int = DEFAULT_RETENTION_DAYS
     binary: str = DEFAULT_BINARY
     binary_format: str = "auto"
@@ -156,6 +155,139 @@ def _clamp(value, lo, hi, fallback):
     return max(lo, min(hi, val))
 
 
+# --- stdlib-only cron parsing (5-field expressions) -------------------------
+
+# (lo, hi, field name) for minute, hour, day-of-month, month, day-of-week
+CRON_FIELDS = (
+    (0, 59, "minute"),
+    (0, 23, "hour"),
+    (1, 31, "day-of-month"),
+    (1, 12, "month"),
+    (0, 7, "day-of-week"),  # 0 and 7 are both Sunday; normalized to 0
+)
+CRON_KEYS = ("min", "hour", "dom", "mon", "dow")
+
+
+def _parse_cron_field(field, lo, hi, name):
+    """Parse one cron field ('*', '*/n', 'a', 'a-b', 'a-b/n', comma lists)."""
+    values = set()
+    for part in str(field).split(","):
+        part = part.strip()
+        if not part:
+            raise ValueError(f"empty element in {name} field '{field}'")
+        step = 1
+        base = part
+        if "/" in part:
+            base, step_s = part.split("/", 1)
+            if not RE_INT.match(step_s):
+                raise ValueError(f"invalid step '{step_s}' in {name} field '{field}'")
+            step = int(step_s)
+            if step < 1:
+                raise ValueError(f"step must be >= 1 in {name} field '{field}'")
+        if base == "*":
+            start, end = lo, hi
+        elif "-" in base:
+            a, b = base.split("-", 1)
+            if not (RE_INT.match(a) and RE_INT.match(b)):
+                raise ValueError(f"invalid range '{base}' in {name} field '{field}'")
+            start, end = int(a), int(b)
+        else:
+            if not RE_INT.match(base):
+                raise ValueError(f"invalid value '{base}' in {name} field '{field}'")
+            start = int(base)
+            end = hi if "/" in part else start  # 'a/n' means a..hi step n
+        if start < lo or end > hi or start > end:
+            raise ValueError(f"value out of range in {name} field '{field}' (allowed {lo}-{hi})")
+        values.update(range(start, end + 1, step))
+    if not values:
+        raise ValueError(f"empty {name} field '{field}'")
+    return values
+
+
+def parse_cron(expr):
+    """Parse a 5-field cron expression into {min,hour,dom,mon,dow} value sets.
+
+    Supports '*', '*/n', 'a', 'a-b', 'a-b/n' and comma lists. dow 7 -> 0.
+    Raises ValueError with a clear message on bad input.
+    """
+    parts = str(expr or "").split()
+    if len(parts) != 5:
+        raise ValueError(f"cron expression must have 5 fields, got {len(parts)}: '{expr}'")
+    cron = {}
+    for idx, ((lo, hi, name), key) in enumerate(zip(CRON_FIELDS, CRON_KEYS)):
+        vals = _parse_cron_field(parts[idx], lo, hi, name)
+        if key == "dow" and 7 in vals:
+            vals.discard(7)
+            vals.add(0)
+        cron[key] = vals
+    return cron
+
+
+def next_cron(expr, after_ts):
+    """Epoch of the first minute strictly after after_ts matching expr.
+
+    Standard cron dom/dow OR-semantics when both are restricted. The search
+    is capped at ~5 years (raises ValueError beyond that).
+    """
+    cron = parse_cron(expr)
+    full_dom = set(range(1, 32))
+    full_dow = set(range(0, 7))
+    dom_restricted = cron["dom"] != full_dom
+    dow_restricted = cron["dow"] != full_dow
+
+    t = (int(after_ts) // 60 + 1) * 60  # next whole minute (local time)
+    cap = t + 5 * 366 * 86400
+    while t < cap:
+        dt = datetime.fromtimestamp(t)
+        if dt.minute in cron["min"] and dt.hour in cron["hour"] and dt.month in cron["mon"]:
+            dom_match = dt.day in cron["dom"]
+            cron_dow = (dt.weekday() + 1) % 7  # python Mon=0 -> cron Sun=0
+            dow_match = cron_dow in cron["dow"]
+            if dom_restricted and dow_restricted:
+                day_ok = dom_match or dow_match
+            else:
+                day_ok = dom_match and dow_match
+            if day_ok:
+                return t
+        t += 60
+    raise ValueError(f"no matching time within ~5 years for cron '{expr}'")
+
+
+def _interval_to_cron(minutes):
+    """Convert a legacy interval_minutes value (1..1440) to a cron expression."""
+    try:
+        n = int(minutes)
+    except (TypeError, ValueError):
+        return DEFAULT_SCHEDULE
+    n = max(1, min(n, MAX_LEGACY_INTERVAL_MINUTES))
+    if n < 60:
+        return f"*/{n} * * * *"
+    if n == 60:
+        return "0 * * * *"
+    if n % 60 == 0:
+        hours = n // 60
+        if hours < 24:
+            return f"0 */{hours} * * *"
+        return "0 0 * * *"  # >= 24h -> daily
+    return "0 * * * *"  # non-divisor > 60min: closest sane fallback is hourly
+
+
+def _resolve_schedule(gen):
+    """Read 'schedule' from config; fall back to legacy 'interval_minutes'
+    (still present in deployed 0.1.0 config.xml), then to the default."""
+    raw = (gen.findtext("schedule") or "").strip()
+    if raw:
+        try:
+            parse_cron(raw)
+            return " ".join(raw.split())
+        except ValueError:
+            pass  # invalid -> legacy fallback below
+    legacy = (gen.findtext("interval_minutes") or "").strip()
+    if legacy and RE_INT.match(legacy):
+        return _interval_to_cron(int(legacy))
+    return DEFAULT_SCHEDULE
+
+
 def load_config(xml_path=CONFIG_XML_PATH):
     """Load os-speedtest settings from /conf/config.xml (//OPNsense/speedtest/general)."""
     cfg = PluginConfig()
@@ -168,9 +300,7 @@ def load_config(xml_path=CONFIG_XML_PATH):
         return cfg
 
     cfg.enabled = (gen.findtext("enabled") or "1") == "1"
-    cfg.interval_minutes = _clamp(
-        gen.findtext("interval_minutes"), MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES, DEFAULT_INTERVAL_MINUTES
-    )
+    cfg.schedule = _resolve_schedule(gen)
     cfg.retention_days = _clamp(
         gen.findtext("retention_days"), MIN_RETENTION_DAYS, MAX_RETENTION_DAYS, DEFAULT_RETENTION_DAYS
     )
@@ -751,8 +881,15 @@ def query(conn, since=0, until=0, limit=DEFAULT_QUERY_LIMIT, offset=0, order="de
     return {"rows": rows, "total": total}
 
 
-def stats(conn):
-    """Aggregate statistics over all stored metrics, plus detected binary info."""
+LAST_FIELDS = (
+    "ts", "ts_iso", "download_mbps", "upload_mbps", "latency_ms", "jitter_ms",
+    "packet_loss_pct", "ping_avg_ms", "ping_loss_pct", "server_name", "server_id", "isp",
+)
+
+
+def stats(conn, schedule=None):
+    """Aggregate statistics over all stored metrics, plus the latest row,
+    the configured cron schedule, and detected binary info."""
     head = conn.execute(
         "SELECT COUNT(*) AS cnt, MIN(ts) AS first_ts, MAX(ts) AS last_ts FROM metrics"
     ).fetchone()
@@ -768,7 +905,17 @@ def stats(conn):
         FROM metrics
         """
     ).fetchone()
-    return {
+    day_ago = int(time.time()) - 86400
+    day = conn.execute(
+        """
+        SELECT AVG(download_mbps) AS dl_avg, MAX(download_mbps) AS dl_max,
+               AVG(upload_mbps) AS ul_avg, MAX(upload_mbps) AS ul_max,
+               AVG(latency_ms) AS lat_avg, MAX(latency_ms) AS lat_max
+        FROM metrics WHERE ts >= ?
+        """,
+        (day_ago,),
+    ).fetchone()
+    result = {
         "total": int(head["cnt"] or 0),
         "first_ts": head["first_ts"],
         "last_ts": head["last_ts"],
@@ -790,5 +937,19 @@ def stats(conn):
         "max_ping_ms": agg["ping_max"],
         "avg_ping_loss_pct": agg["ping_loss_avg"],
         "max_ping_loss_pct": agg["ping_loss_max"],
+        "avg_download_mbps_24h": day["dl_avg"],
+        "max_download_mbps_24h": day["dl_max"],
+        "avg_upload_mbps_24h": day["ul_avg"],
+        "max_upload_mbps_24h": day["ul_max"],
+        "avg_latency_ms_24h": day["lat_avg"],
+        "max_latency_ms_24h": day["lat_max"],
+        "schedule": schedule,
+        "last": None,
         "binary": _read_binary_info(),
     }
+    last_row = conn.execute(
+        "SELECT %s FROM metrics ORDER BY ts DESC, id DESC LIMIT 1" % ",".join(LAST_FIELDS)
+    ).fetchone()
+    if last_row is not None:
+        result["last"] = {k: last_row[k] for k in LAST_FIELDS}
+    return result

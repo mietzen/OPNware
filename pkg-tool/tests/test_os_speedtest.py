@@ -104,7 +104,7 @@ def test_package_structure_and_xml_valid():
     assert cfg["plugin"]["opnsense_version"] == "26.7"
     assert cfg["pkg_manifest"]["name"] == "speedtest"
     assert cfg["pkg_manifest"]["origin"] == "opnware/os-speedtest"
-    assert cfg["pkg_manifest"]["version"] == "0.1.0"
+    assert cfg["pkg_manifest"]["version"] == "0.2.0"
     deps = cfg["pkg_manifest"]["deps"]
     assert deps["speedtest-go"]["origin"] == "opnware/speedtest-go"
     assert deps["speedtest-go"]["version"] == ">=1.8.3"
@@ -124,10 +124,16 @@ def test_package_structure_and_xml_valid():
 
     model = ET.parse(xml_files[0]).getroot()
     assert model.findtext("mount") == "//OPNsense/speedtest"
+    assert model.findtext("version") == "1.1.0"
     gen = model.find("items/general")
-    for field in ("enabled", "interval_minutes", "retention_days", "binary", "binary_format", "server_id",
+    for field in ("enabled", "schedule", "retention_days", "binary", "binary_format", "server_id",
                   "timeout_seconds", "ping_enabled", "ping_target", "ping_count"):
         assert gen.find(field) is not None, f"missing general.{field}"
+    # Feature A: interval_minutes replaced by a masked cron schedule field
+    assert gen.find("interval_minutes") is None, "interval_minutes must be gone (replaced by schedule)"
+    assert gen.find("schedule").findtext("default") == "0 * * * *"
+    assert gen.find("schedule").findtext("Mask") == "^[0-9*/,\\- ]+$"
+    assert gen.find("schedule").findtext("ValidationMessage")
     assert gen.find("ping_target").findtext("default") == "1.1.1.1"
     assert gen.find("ping_target").findtext("Mask") == "^[A-Za-z0-9._-]+$"
     assert gen.find("ping_count").findtext("MinimumValue") == "1"
@@ -145,9 +151,10 @@ def test_package_structure_and_xml_valid():
     # Form field ids must carry the dotted model path
     form = ET.parse(xml_files[3]).getroot()
     ids = [f.findtext("id") for f in form.findall("field") if f.findtext("id")]
-    for field in ("enabled", "interval_minutes", "retention_days", "binary", "binary_format", "server_id",
+    for field in ("enabled", "schedule", "retention_days", "binary", "binary_format", "server_id",
                   "timeout_seconds", "ping_enabled", "ping_target", "ping_count"):
         assert f"speedtest.general.{field}" in ids
+    assert "speedtest.general.interval_minutes" not in ids
 
     # rc.d script wires the daemon and pidfile
     rc = (SRC_DIR / "usr" / "local" / "etc" / "rc.d" / "speedtest").read_text()
@@ -264,7 +271,7 @@ def test_load_config_from_xml(tmp_path):
     <speedtest>
       <general>
         <enabled>0</enabled>
-        <interval_minutes>15</interval_minutes>
+        <schedule>*/15 * * * *</schedule>
         <retention_days>90</retention_days>
         <binary>/opt/bin/speedtest-go</binary>
         <binary_format>ookla</binary_format>
@@ -280,7 +287,7 @@ def test_load_config_from_xml(tmp_path):
     )
     cfg = core.load_config(str(xml_path))
     assert cfg.enabled is False
-    assert cfg.interval_minutes == 15
+    assert cfg.schedule == "*/15 * * * *"
     assert cfg.retention_days == 90
     assert cfg.binary == "/opt/bin/speedtest-go"
     assert cfg.binary_format == "ookla"
@@ -293,7 +300,7 @@ def test_load_config_from_xml(tmp_path):
     # Missing file / missing section -> defaults
     cfg_default = core.load_config(str(tmp_path / "nope.xml"))
     assert cfg_default.enabled is True
-    assert cfg_default.interval_minutes == core.DEFAULT_INTERVAL_MINUTES
+    assert cfg_default.schedule == core.DEFAULT_SCHEDULE == "0 * * * *"
     assert cfg_default.binary == core.DEFAULT_BINARY
     assert cfg_default.binary_format == "auto"
     assert cfg_default.server_id == ""
@@ -1199,4 +1206,211 @@ def test_daemon_logs_warn_on_rate_limit_and_stores_no_row(monkeypatch, capsys, t
 
     conn = core.db_connect()
     assert conn.execute("SELECT COUNT(*) FROM metrics").fetchone()[0] == 0
+    conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Feature A: cron schedule + server id in logs
+# ---------------------------------------------------------------------------
+
+
+def test_parse_cron_valid_expressions():
+    c = core.parse_cron("* * * * *")
+    assert c["min"] == set(range(60)) and c["hour"] == set(range(24))
+    assert c["dom"] == set(range(1, 32)) and c["mon"] == set(range(1, 13)) and c["dow"] == set(range(7))
+
+    assert core.parse_cron("*/15 * * * *")["min"] == {0, 15, 30, 45}
+    assert core.parse_cron("0 * * * *")["min"] == {0}
+    assert core.parse_cron("0 3 * * *")["hour"] == {3}
+    assert core.parse_cron("0 0 1 * *")["dom"] == {1}
+    assert core.parse_cron("0 0 * * 0")["dow"] == {0}
+    assert core.parse_cron("0 0 * * 7")["dow"] == {0}  # 7 normalized to Sunday
+    assert core.parse_cron("0,30 * * * *")["min"] == {0, 30}
+    c = core.parse_cron("0 9-17 * * 1-5")
+    assert c["hour"] == set(range(9, 18))
+    assert c["dow"] == {1, 2, 3, 4, 5}
+    assert core.parse_cron("*/10 8-18/2 * * *")["hour"] == {8, 10, 12, 14, 16, 18}
+    assert core.parse_cron("5 4 * * 0")["min"] == {5}  # '5 4 * * Sun' classic
+
+
+def test_parse_cron_invalid_expressions():
+    for bad in ("61 * * * *", "*/0 * * * *", "a * * * *", "", "1 2 3", "0 0 32 * *",
+                "0 0 * 13 *", "0 0 * * 8", "1-70 * * * *", "5/ * * * *", "* * * * * *"):
+        with pytest.raises(ValueError):
+            core.parse_cron(bad)
+
+
+def test_next_cron_fixed_ts():
+    from datetime import datetime as _dt
+
+    base = int(_dt(2026, 7, 14, 10, 7, 30).timestamp())  # a Tuesday
+
+    # */15 -> next quarter boundary strictly after base
+    nxt = core.next_cron("*/15 * * * *", base)
+    assert nxt == int(_dt(2026, 7, 14, 10, 15, 0).timestamp())
+
+    # daily 03:00 -> next day 03:00 (base is 10:07)
+    nxt = core.next_cron("0 3 * * *", base)
+    assert nxt == int(_dt(2026, 7, 15, 3, 0, 0).timestamp())
+
+    # Feb 29 -> 2028-02-29 (2028 is a leap year, within the 5y cap)
+    nxt = core.next_cron("0 0 29 2 *", base)
+    assert nxt == int(_dt(2028, 2, 29, 0, 0, 0).timestamp())
+
+    # dom/dow OR-semantics: '0 0 1 * 0' -> next midnight on the 1st OR a Sunday;
+    # 2026-07-19 is the first Sunday after 2026-07-14 (before Aug 1)
+    nxt = core.next_cron("0 0 1 * 0", base)
+    assert nxt == int(_dt(2026, 7, 19, 0, 0, 0).timestamp())
+
+    # hourly at minute 0
+    nxt = core.next_cron("0 * * * *", base)
+    assert nxt == int(_dt(2026, 7, 14, 11, 0, 0).timestamp())
+
+
+def test_load_config_legacy_interval_fallback(tmp_path):
+    def xml_with(general_inner):
+        p = tmp_path / "config.xml"
+        p.write_text(
+            f"<opnsense><OPNsense><speedtest><general>{general_inner}</general></speedtest></OPNsense></opnsense>"
+        )
+        return str(p)
+
+    # legacy deployed 0.1.0 config.xml has interval_minutes, no schedule
+    cfg = core.load_config(xml_with("<interval_minutes>60</interval_minutes>"))
+    assert cfg.schedule == "0 * * * *"
+    cfg = core.load_config(xml_with("<interval_minutes>15</interval_minutes>"))
+    assert cfg.schedule == "*/15 * * * *"
+    cfg = core.load_config(xml_with("<interval_minutes>30</interval_minutes>"))
+    assert cfg.schedule == "*/30 * * * *"
+    # out-of-range legacy value clamps into range
+    cfg = core.load_config(xml_with("<interval_minutes>99999</interval_minutes>"))
+    assert core.parse_cron(cfg.schedule)  # valid cron after clamping
+    # invalid schedule string falls back to legacy/default
+    cfg = core.load_config(xml_with("<schedule>not a cron</schedule><interval_minutes>15</interval_minutes>"))
+    assert cfg.schedule == "*/15 * * * *"
+    cfg = core.load_config(xml_with("<schedule>not a cron</schedule>"))
+    assert cfg.schedule == "0 * * * *"
+    # valid schedule wins over legacy
+    cfg = core.load_config(xml_with("<schedule>0 3 * * *</schedule><interval_minutes>15</interval_minutes>"))
+    assert cfg.schedule == "0 3 * * *"
+
+
+def test_stats_includes_schedule_and_last(tmp_path):
+    db_file = str(tmp_path / "metrics.db")
+    conn = core.db_connect(db_file)
+    row = core.parse_result_json(OOKLA_SAMPLE)
+    row.update({"ping_avg_ms": 12.5, "ping_loss_pct": 0.0})
+    core.insert_row(conn, row)
+    st = core.stats(conn, schedule="*/15 * * * *")
+    assert st["schedule"] == "*/15 * * * *"
+    assert st["last"] is not None
+    assert st["last"]["server_name"] == "Comcast Berlin"
+    assert st["last"]["server_id"] == "1234"
+    assert st["last"]["download_mbps"] == pytest.approx(116953764 / 125000)
+    assert st["last"]["ping_avg_ms"] == 12.5
+    assert st["last"]["isp"] == "Comcast"
+    assert "ts_iso" in st["last"] and "ts" in st["last"]
+    conn.close()
+    # empty db -> last is None
+    conn = core.db_connect(str(tmp_path / "empty.db"))
+    assert core.stats(conn)["last"] is None
+    conn.close()
+
+
+def test_daemon_test_done_log_contains_server_id(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+
+    daemon_mod = _load_module("os_speedtest_daemon", SCRIPTS_DIR / "speedtest_daemon.py")
+
+    def fake_run(cfg, lock_path=None):
+        row = core.parse_result_json(SAMPLE_V183)  # server_name Berlin, id 1234
+        row["ts"] = int(time.time())  # keep it inside the retention window
+        row.update({k: None for k in core.PING_COLUMNS})
+        return row
+
+    monkeypatch.setattr(core, "run_speedtest", fake_run)
+    d = daemon_mod.SpeedtestDaemon()
+    assert d.run_once() is not None
+    out = capsys.readouterr().out
+    assert "test done:" in out
+    assert "server=Berlin (id=1234)" in out
+
+    # row really stored with server id
+    conn = core.db_connect()
+    r = conn.execute("SELECT server_name, server_id FROM metrics").fetchone()
+    assert r["server_name"] == "Berlin" and r["server_id"] == "1234"
+    conn.close()
+
+
+def test_manage_test_now_result_carries_server_fields(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+
+    def fake_run(cfg, lock_path=None):
+        row = core.parse_result_json(OOKLA_SAMPLE)
+        row.update({k: None for k in core.PING_COLUMNS})
+        return row
+
+    monkeypatch.setattr(core, "run_speedtest", fake_run)
+    nonce = "123e4567-e89b-42d3-a456-426614174000"
+    st_manage._cmd_test_now(["--req", nonce])
+    data = json.loads((tmp_path / "test-now_result.json").read_text())
+    assert data["status"] == "ok"
+    assert data["server_id"] == "1234"
+    assert data["server_name"] == "Comcast Berlin"
+    assert data["row"]["server_id"] == "1234"
+    assert data["request_id"] == nonce
+
+
+# ---------------------------------------------------------------------------
+# Feature B: Lobby dashboard widget
+# ---------------------------------------------------------------------------
+
+
+def test_lobby_widget_metadata_and_js():
+    meta_path = SRC_DIR / "opnsense" / "www" / "js" / "widgets" / "Metadata" / "Speedtest.xml"
+    js_path = SRC_DIR / "opnsense" / "www" / "js" / "widgets" / "Speedtest.js"
+    assert meta_path.exists() and js_path.exists()
+
+    meta = ET.parse(meta_path).getroot()
+    block = meta.find("speedtest")
+    assert block is not None
+    assert block.findtext("filename") == "Speedtest.js"
+    assert block.findtext("link") == "/ui/speedtest/monitor"
+    endpoints = [e.text for e in block.find("endpoints").findall("endpoint")]
+    assert "/api/speedtest/service/status" in endpoints
+    assert "/api/speedtest/metrics/stats" in endpoints
+    trans = block.find("translations")
+    assert trans.findtext("title") == "Speedtest"
+    assert trans.findtext("running") and trans.findtext("stopped")
+
+    js = js_path.read_text()
+    assert "extends BaseTableWidget" in js
+    assert "speedtestWidgetTable" in js
+    assert "sizeToContent: 650" in js
+    assert "/api/speedtest/service/status" in js
+    assert "/api/speedtest/metrics/stats" in js
+    assert "/ui/speedtest/monitor" in js
+    assert "dataChanged(" in js and "updateTable(" in js
+    assert "st.last" in js and "st.schedule" in js and "24h" in js
+
+
+def test_stats_24h_aggregates(tmp_path):
+    db_file = str(tmp_path / "metrics.db")
+    conn = core.db_connect(db_file)
+    now = int(time.time())
+    for offset, dl in ((300, 900.0), (40 * 86400, 100.0)):  # recent + ancient
+        row = core.parse_result_json(SAMPLE_V183)
+        row["ts"] = now - offset
+        row["download_mbps"] = dl
+        core.insert_row(conn, row)
+    st = core.stats(conn, schedule="0 * * * *")
+    # 24h aggregates only see the recent row (dl=900)
+    assert st["avg_download_mbps_24h"] == pytest.approx(900.0)
+    assert st["max_download_mbps_24h"] == pytest.approx(900.0)
+    # all-time aggregates see both rows (ancient dl=100, recent dl=900)
+    assert st["max_download_mbps"] == pytest.approx(900.0)
+    assert st["min_download_mbps"] == pytest.approx(100.0)
+    assert st["last"]["download_mbps"] == 900.0
     conn.close()

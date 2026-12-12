@@ -1,6 +1,6 @@
 <model>
     <mount>//OPNsense/speedtest</mount>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <description>OPNware Speedtest ISP Connection Monitor Configuration</description>
     <items>
         <general>
@@ -8,13 +8,12 @@
                 <default>1</default>
                 <required>Y</required>
             </enabled>
-            <interval_minutes type="IntegerField">
-                <default>60</default>
-                <MinimumValue>5</MinimumValue>
-                <MaximumValue>1440</MaximumValue>
-                <ValidationMessage>Interval must be between 5 and 1440 minutes.</ValidationMessage>
+            <schedule type="TextField">
+                <default>0 * * * *</default>
+                <Mask>^[0-9*/,\- ]+$</Mask>
+                <ValidationMessage>Enter a 5-field cron expression, e.g. */15 * * * * or 0 3 * * *</ValidationMessage>
                 <required>Y</required>
-            </interval_minutes>
+            </schedule>
             <retention_days type="IntegerField">
                 <default>30</default>
                 <MinimumValue>1</MinimumValue>
