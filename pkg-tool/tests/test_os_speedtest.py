@@ -104,7 +104,7 @@ def test_package_structure_and_xml_valid():
     assert cfg["plugin"]["opnsense_version"] == "26.7"
     assert cfg["pkg_manifest"]["name"] == "speedtest"
     assert cfg["pkg_manifest"]["origin"] == "opnware/os-speedtest"
-    assert cfg["pkg_manifest"]["version"] == "0.2.5"
+    assert cfg["pkg_manifest"]["version"] == "0.2.6"
     deps = cfg["pkg_manifest"]["deps"]
     assert deps["speedtest-go"]["origin"] == "opnware/speedtest-go"
     assert deps["speedtest-go"]["version"] == ">=1.8.3"
@@ -1399,6 +1399,16 @@ def test_manage_test_now_result_carries_server_fields(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 # Feature B: Lobby dashboard widget
 # ---------------------------------------------------------------------------
+
+
+def test_monitor_chart_loss_axis_clamped_at_zero():
+    volt = (PKG_DIR / "src/opnsense/mvc/app/views/OPNsense/Speedtest/index.volt").read_text()
+    # % loss and ms axes must not auto-scale below zero
+    import re as _re
+    y2 = _re.search(r"y2: \{(.*?)\n                    \}", volt, _re.S).group(1)
+    y1 = _re.search(r"y1: \{(.*?)\n                    \},", volt, _re.S).group(1)
+    assert "min: 0" in y2
+    assert "min: 0" in y1
 
 
 def test_monitor_chart_loss_series_is_icmp_ping_only():

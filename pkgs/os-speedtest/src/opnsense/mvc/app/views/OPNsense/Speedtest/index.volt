@@ -117,6 +117,7 @@
                     y1: {
                         type: 'linear',
                         position: 'right',
+                        min: 0,
                         title: { display: true, text: '{{ lang._("ms") }}' },
                         grid: { drawOnChartArea: false }
                     },
@@ -124,6 +125,7 @@
                         type: 'linear',
                         position: 'right',
                         offset: true,
+                        min: 0,  // packet loss can never be negative — don't let auto-scale dip below 0
                         title: { display: true, text: '{{ lang._("% loss") }}' },
                         grid: { drawOnChartArea: false }
                     }
