@@ -1,0 +1,120 @@
+/*
+ * Copyright (C) 2026 Nils Stein
+ * All rights reserved.
+ */
+
+export default class Speedtest extends BaseTableWidget {
+    constructor(config) {
+        super(config);
+    }
+
+    getGridOptions() {
+        return { sizeToContent: 650 };
+    }
+
+    getMarkup() {
+        const $table = this.createTable('speedtestWidgetTable', {
+            headerPosition: 'left'
+        });
+        return $('<div id="speedtest-widget-container"></div>').append($table);
+    }
+
+    esc(str) {
+        if (!str && str !== 0) {
+            return '';
+        }
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    fmtNum(v, digits) {
+        if (v === null || v === undefined || isNaN(v)) {
+            return '–';
+        }
+        return Number(v).toFixed(digits === undefined ? 1 : digits);
+    }
+
+    async onWidgetTick() {
+        const svc = await this.ajaxCall('/api/speedtest/service/status');
+        const st = await this.ajaxCall('/api/speedtest/metrics/stats');
+        if (!st || st.status !== 'ok') {
+            return;
+        }
+
+        const sig = JSON.stringify([svc && svc.status, st]);
+        if (!this.dataChanged('speedtest-widget-state', sig)) {
+            return;
+        }
+
+        $('#speedtestWidgetTable').empty();
+        const running = svc && svc.status === 'running';
+        const statusBadge = running
+            ? `<span class="label label-success">${this.translations.running || 'Running'}</span>`
+            : `<span class="label label-default">${this.translations.stopped || 'Stopped'}</span>`;
+
+        const title = this.translations.title || 'Speedtest';
+        const summaryHeader = `
+            <div style="display:flex; justify-content:space-between; align-items:center; width:100%;">
+                <a href="/ui/speedtest/monitor" style="font-weight:bold;"><i class="fa fa-tachometer"></i> ${this.esc(title)}</a>
+                ${statusBadge}
+            </div>
+        `;
+
+        // Last measurement row
+        const last = st.last || null;
+        let lastRow;
+        if (last) {
+            const when = last.ts ? new Date(last.ts * 1000).toLocaleString() : (last.ts_iso || '--');
+            lastRow = `
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; width:100%; font-size:12px;">
+                    <span>
+                        <a href="/ui/speedtest/monitor"><i class="fa fa-clock-o"></i> ${this.esc(when)}</a>
+                        <span class="text-muted">${this.esc(last.server_name || '')}${last.server_id ? ' (' + this.esc(last.server_id) + ')' : ''}</span>
+                    </span>
+                    <span style="white-space:nowrap;">
+                        <span class="label label-success" title="Download">▼ ${this.fmtNum(last.download_mbps)} Mbps</span>
+                        <span class="label label-info" title="Upload">▲ ${this.fmtNum(last.upload_mbps)} Mbps</span>
+                        <span class="label label-warning" title="Latency">${this.fmtNum(last.latency_ms)} ms</span>
+                        <span class="label label-default" title="ICMP ping avg">ping ${this.fmtNum(last.ping_avg_ms)} ms</span>
+                        <span class="label label-danger" title="Packet loss">loss ${this.fmtNum(last.packet_loss_pct, 1)}% / ping ${this.fmtNum(last.ping_loss_pct, 1)}%</span>
+                    </span>
+                </div>
+            `;
+        } else {
+            lastRow = `
+                <div style="width:100%; font-size:12px;" class="text-muted">
+                    <a href="/ui/speedtest/monitor"><i class="fa fa-clock-o"></i> No measurements yet</a>
+                </div>
+            `;
+        }
+        super.updateTable('speedtestWidgetTable', [[summaryHeader, lastRow]], 'summary');
+
+        // 24h avg/max row from stats aggregates
+        const aggRow = `
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; width:100%; font-size:12px;">
+                <span class="text-muted"><i class="fa fa-bar-chart"></i> 24h avg / max</span>
+                <span style="white-space:nowrap;">
+                    <span title="Download avg / max (24h)">▼ ${this.fmtNum(st.avg_download_mbps_24h)} / ${this.fmtNum(st.max_download_mbps_24h)} Mbps</span>
+                    &nbsp;
+                    <span title="Upload avg / max (24h)">▲ ${this.fmtNum(st.avg_upload_mbps_24h)} / ${this.fmtNum(st.max_upload_mbps_24h)} Mbps</span>
+                    &nbsp;
+                    <span title="Latency avg / max (24h)">${this.fmtNum(st.avg_latency_ms_24h)} / ${this.fmtNum(st.max_latency_ms_24h)} ms</span>
+                </span>
+            </div>
+        `;
+        super.updateTable('speedtestWidgetTable', [[aggRow]], 'agg-24h');
+
+        // Footer: schedule + binary
+        const b = st.binary || {};
+        const footerRow = `
+            <div style="display:flex; justify-content:space-between; align-items:center; width:100%; font-size:11px;" class="text-muted">
+                <span><i class="fa fa-calendar"></i> cron: ${this.esc(st.schedule || '?')}</span>
+                <span><i class="fa fa-cog"></i> ${this.esc(b.kind || '?')}${b.version ? ' ' + this.esc(b.version) : ''}</span>
+            </div>
+        `;
+        super.updateTable('speedtestWidgetTable', [[footerRow]], 'footer');
+    }
+}

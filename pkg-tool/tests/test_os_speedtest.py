@@ -1361,3 +1361,56 @@ def test_manage_test_now_result_carries_server_fields(monkeypatch, tmp_path):
     assert data["server_name"] == "Comcast Berlin"
     assert data["row"]["server_id"] == "1234"
     assert data["request_id"] == nonce
+
+
+# ---------------------------------------------------------------------------
+# Feature B: Lobby dashboard widget
+# ---------------------------------------------------------------------------
+
+
+def test_lobby_widget_metadata_and_js():
+    meta_path = SRC_DIR / "opnsense" / "www" / "js" / "widgets" / "Metadata" / "Speedtest.xml"
+    js_path = SRC_DIR / "opnsense" / "www" / "js" / "widgets" / "Speedtest.js"
+    assert meta_path.exists() and js_path.exists()
+
+    meta = ET.parse(meta_path).getroot()
+    block = meta.find("speedtest")
+    assert block is not None
+    assert block.findtext("filename") == "Speedtest.js"
+    assert block.findtext("link") == "/ui/speedtest/monitor"
+    endpoints = [e.text for e in block.find("endpoints").findall("endpoint")]
+    assert "/api/speedtest/service/status" in endpoints
+    assert "/api/speedtest/metrics/stats" in endpoints
+    trans = block.find("translations")
+    assert trans.findtext("title") == "Speedtest"
+    assert trans.findtext("running") and trans.findtext("stopped")
+
+    js = js_path.read_text()
+    assert "extends BaseTableWidget" in js
+    assert "speedtestWidgetTable" in js
+    assert "sizeToContent: 650" in js
+    assert "/api/speedtest/service/status" in js
+    assert "/api/speedtest/metrics/stats" in js
+    assert "/ui/speedtest/monitor" in js
+    assert "dataChanged(" in js and "updateTable(" in js
+    assert "st.last" in js and "st.schedule" in js and "24h" in js
+
+
+def test_stats_24h_aggregates(tmp_path):
+    db_file = str(tmp_path / "metrics.db")
+    conn = core.db_connect(db_file)
+    now = int(time.time())
+    for offset, dl in ((300, 900.0), (40 * 86400, 100.0)):  # recent + ancient
+        row = core.parse_result_json(SAMPLE_V183)
+        row["ts"] = now - offset
+        row["download_mbps"] = dl
+        core.insert_row(conn, row)
+    st = core.stats(conn, schedule="0 * * * *")
+    # 24h aggregates only see the recent row (dl=900)
+    assert st["avg_download_mbps_24h"] == pytest.approx(900.0)
+    assert st["max_download_mbps_24h"] == pytest.approx(900.0)
+    # all-time aggregates see both rows (ancient dl=100, recent dl=900)
+    assert st["max_download_mbps"] == pytest.approx(900.0)
+    assert st["min_download_mbps"] == pytest.approx(100.0)
+    assert st["last"]["download_mbps"] == 900.0
+    conn.close()

@@ -905,6 +905,16 @@ def stats(conn, schedule=None):
         FROM metrics
         """
     ).fetchone()
+    day_ago = int(time.time()) - 86400
+    day = conn.execute(
+        """
+        SELECT AVG(download_mbps) AS dl_avg, MAX(download_mbps) AS dl_max,
+               AVG(upload_mbps) AS ul_avg, MAX(upload_mbps) AS ul_max,
+               AVG(latency_ms) AS lat_avg, MAX(latency_ms) AS lat_max
+        FROM metrics WHERE ts >= ?
+        """,
+        (day_ago,),
+    ).fetchone()
     result = {
         "total": int(head["cnt"] or 0),
         "first_ts": head["first_ts"],
@@ -927,6 +937,12 @@ def stats(conn, schedule=None):
         "max_ping_ms": agg["ping_max"],
         "avg_ping_loss_pct": agg["ping_loss_avg"],
         "max_ping_loss_pct": agg["ping_loss_max"],
+        "avg_download_mbps_24h": day["dl_avg"],
+        "max_download_mbps_24h": day["dl_max"],
+        "avg_upload_mbps_24h": day["ul_avg"],
+        "max_upload_mbps_24h": day["ul_max"],
+        "avg_latency_ms_24h": day["lat_avg"],
+        "max_latency_ms_24h": day["lat_max"],
         "schedule": schedule,
         "last": None,
         "binary": _read_binary_info(),
