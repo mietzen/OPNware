@@ -104,7 +104,7 @@ def test_package_structure_and_xml_valid():
     assert cfg["plugin"]["opnsense_version"] == "26.7"
     assert cfg["pkg_manifest"]["name"] == "speedtest"
     assert cfg["pkg_manifest"]["origin"] == "opnware/os-speedtest"
-    assert cfg["pkg_manifest"]["version"] == "0.2.4"
+    assert cfg["pkg_manifest"]["version"] == "0.2.5"
     deps = cfg["pkg_manifest"]["deps"]
     assert deps["speedtest-go"]["origin"] == "opnware/speedtest-go"
     assert deps["speedtest-go"]["version"] == ">=1.8.3"
@@ -1350,12 +1350,30 @@ def test_daemon_test_done_log_contains_server_id(monkeypatch, capsys, tmp_path):
     out = capsys.readouterr().out
     assert "test done:" in out
     assert "server=Berlin (id=1234)" in out
+    # ping columns were None in fake_run -> loss=? (N/A), NOT the speedtest PLOSS value
+    assert "loss=?%" in out
 
     # row really stored with server id
     conn = core.db_connect()
     r = conn.execute("SELECT server_name, server_id FROM metrics").fetchone()
     assert r["server_name"] == "Berlin" and r["server_id"] == "1234"
     conn.close()
+
+    # with a ping loss value present, the log line reports it (ping = the loss metric)
+    def fake_run2(cfg, lock_path=None):
+        row = core.parse_result_json(SAMPLE_V183)
+        row["ts"] = int(time.time())
+        row.update({k: None for k in core.PING_COLUMNS})
+        row["ping_loss_pct"] = 2.5
+        row["packet_loss_pct"] = 99.0  # must NOT appear in the log
+        return row
+
+    monkeypatch.setattr(core, "run_speedtest", fake_run2)
+    assert d.run_once() is not None
+    out2 = capsys.readouterr().out
+    assert "loss=2.50%" in out2
+    assert "99.00" not in out2
+
 
 
 def test_manage_test_now_result_carries_server_fields(monkeypatch, tmp_path):
@@ -1383,14 +1401,18 @@ def test_manage_test_now_result_carries_server_fields(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_monitor_chart_loss_series_keeps_na_as_gaps():
-    # speedtest-go PLOSS N/A (sent=0) must stay a gap (null), not be masked by
-    # the ping loss — the Packet loss dataset maps packet_loss_pct directly and
-    # Ping loss (%) remains its own series.
+def test_monitor_chart_loss_series_is_icmp_ping_only():
+    # Packet loss is determined via the ping sys util (ICMP), not the speedtest
+    # PLOSS value: the only loss dataset on the chart is ping_loss_pct, and the
+    # table's Pkt loss % column is ping_loss_pct (speedtest packet_loss_pct is
+    # stored in the DB but not displayed).
     volt = (PKG_DIR / "src/opnsense/mvc/app/views/OPNsense/Speedtest/index.volt").read_text()
     assert "mkLoss" not in volt
-    assert "data: mk('packet_loss_pct')" in volt
+    assert "data: mk('packet_loss_pct')" not in volt
     assert "data: mk('ping_loss_pct')" in volt
+    assert "ICMP ping" in volt
+    assert "{ key: 'ping_loss_pct',   label: '{{ lang._(\"Pkt loss %\") }}'" in volt
+    assert "{ key: 'packet_loss_pct'" not in volt
 
 
 def test_lobby_widget_metadata_and_js():
