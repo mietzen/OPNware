@@ -72,14 +72,15 @@ class MetricsController extends SpeedtestApiControllerBase
             $order = 'desc';
         }
 
-        // Small validated ints + order travel as configd parameters (%s);
-        // the result payload comes back via /var/db/os-speedtest/query_result.json.
+        // Params travel via the staged request file (request_query.json), not
+        // configd %s parameters (single-placeholder mismatch bug); the result
+        // payload comes back via /var/db/os-speedtest/query_result.json.
         return $this->runAction('query', [
-            '--since', (string)$since,
-            '--until', (string)$until,
-            '--limit', (string)$limit,
-            '--offset', (string)$offset,
-            '--order', $order,
+            'since' => $since,
+            'until' => $until,
+            'limit' => $limit,
+            'offset' => $offset,
+            'order' => $order,
         ]);
     }
 

@@ -207,15 +207,14 @@ def test_no_index_controller_and_menu_links_resolve():
     assert "OPNsense/Speedtest/index" in monitor_src
 
 
-def test_actions_conf_parameters_only_on_manage_commands():
+def test_actions_conf_has_no_parameters_at_all():
+    """configd action templates support exactly ONE %s placeholder; passing
+    more params raises TypeError('Parameter mismatch') and the command never
+    runs (root cause of the stale-result UI bug). All payloads therefore
+    travel via staged request_<cmd>.json files and every action here must be
+    parameterless."""
     conf = (SRC_DIR / "opnsense" / "service" / "conf" / "actions.d" / "actions_speedtest.conf").read_text()
-    sections = re.split(r"(?m)^\[", conf)
-    param_sections = [s.split("]", 1)[0] for s in sections[1:] if "parameters:%s" in s]
-    # A3: every manage.py command (query/stats/prune/test-now) takes the
-    # --req <nonce> parameter; the rc.d service actions stay parameterless.
-    assert param_sections == ["query", "stats", "prune", "test-now"], (
-        f"parameters:%s must exist only on manage.py actions, got {param_sections}"
-    )
+    assert "parameters:" not in conf, "no action may declare parameters: anymore (single-%s mismatch bug)"
 
     for cmd in ("start", "stop", "restart", "reload", "status", "query", "stats", "prune", "test-now"):
         assert re.search(rf"(?m)^\[{cmd}\]$", conf), f"missing [{cmd}] action"
@@ -696,6 +695,111 @@ def test_manage_query_writes_request_id(monkeypatch, tmp_path):
     # invalid nonce rejected
     with pytest.raises(ValueError, match="nonce"):
         st_manage._cmd_query(["--req", "bogus", "--since", "0"])
+
+
+def _seed_db(tmp_path):
+    monkeypatch_db = tmp_path / "metrics.db"
+    conn = core.db_connect(str(monkeypatch_db))
+    now = int(time.time())
+    for offset in (200, 100):
+        r = core.parse_speedtest_json(SAMPLE_V183)
+        r["ts"] = now - offset
+        core.insert_row(conn, r)
+    conn.close()
+    return now
+
+
+def test_manage_query_staged_request_file_flow(monkeypatch, tmp_path):
+    """configd flow: PHP stages request_query.json; manage.py runs with NO argv."""
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+    now = _seed_db(tmp_path)
+
+    nonce = "123e4567-e89b-42d3-a456-426614174000"
+    req_file = tmp_path / "request_query.json"
+    req_file.write_text(json.dumps({
+        "cmd": "query",
+        "request_id": nonce,
+        "params": {"since": 0, "until": 0, "limit": 100, "offset": 0, "order": "asc"},
+    }))
+    os.chmod(req_file, 0o600)
+
+    st_manage._cmd_query([])  # no argv -> staged mode
+
+    res_file = tmp_path / "query_result.json"
+    data = json.loads(res_file.read_text())
+    assert data["cmd"] == "query"
+    assert data["status"] == "ok"
+    assert data["request_id"] == nonce
+    assert data["total"] == 2
+    assert [r["ts"] for r in data["rows"]] == [now - 200, now - 100]
+    # staged request consumed exactly once
+    assert not req_file.exists()
+
+    # staged params are validated: bad limit -> error result with request_id, non-zero exit
+    req_file.write_text(json.dumps({
+        "cmd": "query",
+        "request_id": nonce,
+        "params": {"limit": 999999},
+    }))
+    with pytest.raises(SystemExit) as excinfo:
+        st_manage._cmd_query([])
+    assert excinfo.value.code == 1
+    err = json.loads(res_file.read_text())
+    assert err["status"] == "error"
+    assert err["request_id"] == nonce
+    assert "out of range" in err["message"]
+    assert "rows" not in err
+
+
+def test_manage_query_staged_bad_nonce_and_cmd_mismatch(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+    _seed_db(tmp_path)
+    res_file = tmp_path / "query_result.json"
+
+    # bad nonce in staged file -> error result (raw id kept for attribution), exit 1
+    req_file = tmp_path / "request_query.json"
+    req_file.write_text(json.dumps({"cmd": "query", "request_id": "bogus", "params": {}}))
+    with pytest.raises(SystemExit):
+        st_manage._cmd_query([])
+    err = json.loads(res_file.read_text())
+    assert err["status"] == "error"
+    assert err["request_id"] == "bogus"
+    assert "nonce" in err["message"]
+    assert "rows" not in err
+
+    # cmd mismatch -> error result
+    req_file.write_text(json.dumps({"cmd": "stats", "request_id": "123e4567-e89b-42d3-a456-426614174000", "params": {}}))
+    with pytest.raises(SystemExit):
+        st_manage._cmd_query([])
+    err = json.loads(res_file.read_text())
+    assert err["status"] == "error" and "mismatch" in err["message"]
+
+    # no staged file and no argv -> defaults, still works (manual invocation)
+    st_manage._cmd_query([])
+    data = json.loads(res_file.read_text())
+    assert data["status"] == "ok"
+    assert data["total"] == 2
+    assert "request_id" not in data
+
+
+def test_manage_stats_staged_request(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+    _seed_db(tmp_path)
+
+    nonce = "123e4567-e89b-42d3-a456-426614174000"
+    (tmp_path / "request_stats.json").write_text(json.dumps({
+        "cmd": "stats", "request_id": nonce, "params": {},
+    }))
+    st_manage._cmd_stats([])
+    data = json.loads((tmp_path / "stats_result.json").read_text())
+    assert data["cmd"] == "stats"
+    assert data["status"] == "ok"
+    assert data["request_id"] == nonce
+    assert data["total"] == 2
+    assert not (tmp_path / "request_stats.json").exists()
 
 
 def test_manage_stats_includes_binary_field(monkeypatch, tmp_path):

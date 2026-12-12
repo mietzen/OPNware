@@ -208,11 +208,22 @@ def parse_nonce(raw):
 
 def result_path(cmd):
     """Return the per-command result file path (cmd sanitized to [a-z0-9-])."""
+    return os.path.join(STATE_DIR, f"{_safe_cmd(cmd)}_result.json")
+
+
+def request_file_path(cmd):
+    """Return the staged per-command request file path (written by the PHP
+    controller, consumed by manage.py — payload transport that avoids
+    configd's single-%s parameter mismatch and 4KB socket limit)."""
+    return os.path.join(STATE_DIR, f"request_{_safe_cmd(cmd)}.json")
+
+
+def _safe_cmd(cmd):
     safe = str(cmd or "").strip().lower()
     if not RE_CMD_SAFE.match(safe):
         raise ValueError(f"Invalid command name '{cmd}'")
     # Resolve against the *current* STATE_DIR so tests can relocate it.
-    return os.path.join(STATE_DIR, f"{safe}_result.json")
+    return safe
 
 
 def binary_info_path():
