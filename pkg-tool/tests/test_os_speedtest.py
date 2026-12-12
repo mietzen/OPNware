@@ -752,6 +752,22 @@ def test_manage_query_staged_request_file_flow(monkeypatch, tmp_path):
     assert "rows" not in err
 
 
+def test_manage_staged_empty_list_params_treated_as_object(monkeypatch, tmp_path):
+    """PHP json_encode([]) arrives as [] — must be accepted as an empty object."""
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+    _seed_db(tmp_path)
+    nonce = "123e4567-e89b-42d3-a456-426614174000"
+    (tmp_path / "request_stats.json").write_text(json.dumps({
+        "cmd": "stats", "request_id": nonce, "params": [],
+    }))
+    st_manage._cmd_stats([])  # no argv -> staged mode
+    data = json.loads((tmp_path / "stats_result.json").read_text())
+    assert data["status"] == "ok"
+    assert data["request_id"] == nonce
+    assert data["cmd"] == "stats"
+
+
 def test_manage_query_staged_bad_nonce_and_cmd_mismatch(monkeypatch, tmp_path):
     monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
     monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))

@@ -119,7 +119,9 @@ abstract class SpeedtestApiControllerBase extends ApiControllerBase
         $staged = self::stageRequest($cmd, [
             'cmd' => $cmd,
             'request_id' => $nonce,
-            'params' => $params,
+            // empty PHP array would json_encode as [] — force an object so the
+            // python side always sees a dict
+            'params' => empty($params) ? new \stdClass() : $params,
         ]);
         if ($staged === null) {
             return ['status' => 'error', 'message' => gettext('Cannot stage request payload for configd')];

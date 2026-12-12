@@ -96,7 +96,8 @@ def _load_staged(cmd):
         return request_id, None, f"Staged request cmd mismatch: {data.get('cmd')!r} != {cmd!r}"
 
     params = data.get("params")
-    if params is None:
+    if params is None or (isinstance(params, list) and not params):
+        # PHP json_encode([]) can arrive as an empty list — treat as {}
         params = {}
     if not isinstance(params, dict):
         return request_id, None, f"Staged request 'params' for '{cmd}' must be an object"
