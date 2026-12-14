@@ -1,7 +1,7 @@
 #!/usr/local/bin/python3
 """CLI management helper invoked by configd actions for os-speedtest.
 
-Subcommands: query, stats, prune, test-now.
+Subcommands: query, export, stats, prune, test-now.
 
 Request transport (two modes):
   - configd flow (no argv): the PHP controller staged a request payload to
@@ -194,6 +194,42 @@ def _cmd_query(argv):
     _emit_result("query", res, request_id=request_id)
 
 
+def _cmd_export(argv):
+    staged_mode = not argv
+    request_id, params = _resolve_request("export", argv)
+    if params.get("_argv") is not None:
+        parser = argparse.ArgumentParser(prog="manage.py export")
+        parser.add_argument("--since", default="0")
+        parser.add_argument("--until", default="0")
+        args = parser.parse_args(params["_argv"])
+        params = {"since": args.since, "until": args.until}
+    try:
+        since = core.parse_uint(params.get("since", 0), "since", 0, 9999999999)
+        until = core.parse_uint(params.get("until", 0), "until", 0, 9999999999)
+    except ValueError as exc:
+        if staged_mode:
+            _emit_result("export", {"status": "error", "message": str(exc)}, request_id=request_id)
+            sys.exit(1)
+        raise
+
+    conn = core.db_connect()
+    try:
+        # Full log by default; optional since/until epoch bounds. The CSV is
+        # written to export.csv (0600) — the PHP controller streams that file
+        # to the browser, because configd truncates script_output at 4096 bytes.
+        path, rows, nbytes = core.write_export_csv(conn, since=since, until=until)
+    finally:
+        conn.close()
+    _emit_result("export", {
+        "status": "ok",
+        "path": path,
+        "rows": rows,
+        "bytes": nbytes,
+        "since": since,
+        "until": until,
+    }, request_id=request_id)
+
+
 def _cmd_stats(argv):
     request_id, _params = _resolve_request("stats", argv)
     cfg = core.load_config()
@@ -266,6 +302,8 @@ def main():
     try:
         if cmd == "query":
             _cmd_query(argv)
+        elif cmd == "export":
+            _cmd_export(argv)
         elif cmd == "stats":
             _cmd_stats(argv)
         elif cmd == "prune":

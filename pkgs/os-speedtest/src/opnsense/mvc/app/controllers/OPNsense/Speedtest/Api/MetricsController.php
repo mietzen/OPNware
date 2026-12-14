@@ -88,4 +88,41 @@ class MetricsController extends SpeedtestApiControllerBase
     {
         return $this->runAction('stats');
     }
+
+    /**
+     * Download the full measurement log as CSV (RFC 4180, chronological).
+     *
+     * The CSV itself is written by `manage.py export` to
+     * /var/db/os-speedtest/export.csv (0600) because configd truncates
+     * script_output at 4096 bytes — the payload travels via the result file
+     * and is streamed to the browser from here. Returning a string keeps
+     * ApiControllerBase::afterExecuteRoute from JSON-encoding it, so the raw
+     * headers below survive (same pattern as core NetworkinsightController).
+     */
+    public function exportAction()
+    {
+        $res = $this->runAction('export');
+        $expected = self::STATE_DIR . '/export.csv';
+        if (($res['status'] ?? '') !== 'ok' || ($res['path'] ?? '') !== $expected || !is_file($expected)) {
+            $this->response->setStatusCode(500, 'Internal Server Error');
+            return [
+                'status' => 'error',
+                'message' => $res['message'] ?? gettext('CSV export failed'),
+            ];
+        }
+
+        $csv = file_get_contents($expected);
+        if ($csv === false) {
+            $this->response->setStatusCode(500, 'Internal Server Error');
+            return ['status' => 'error', 'message' => gettext('Cannot read CSV export file')];
+        }
+
+        $filename = 'speedtest-metrics-' . date('Ymd-His') . '.csv';
+        $this->response->setRawHeader('Content-Type: text/csv; charset=utf-8');
+        $this->response->setRawHeader('Content-Disposition: attachment; filename="' . $filename . '"');
+        $this->response->setRawHeader('Content-Length: ' . strlen($csv));
+        $this->response->setRawHeader('Pragma: no-cache');
+        $this->response->setRawHeader('Expires: 0');
+        return $csv;
+    }
 }
