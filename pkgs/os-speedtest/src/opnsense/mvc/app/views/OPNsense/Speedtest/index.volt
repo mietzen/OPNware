@@ -273,6 +273,12 @@
             updateServiceStatus();
         });
 
+        // Full log as CSV download (raw file response from the API endpoint,
+        // not JSON — so navigate instead of ajax)
+        $('#st-csv-btn').on('click', function () {
+            window.location.href = '/api/speedtest/metrics/export';
+        });
+
         $('#st-test-btn').on('click', function () {
             const $btn = $(this).prop('disabled', true);
             $('#st-test-msg').text('{{ lang._("Running speedtest...") }}').removeClass('text-success text-danger');
@@ -315,6 +321,7 @@
             </select>
         </div>
         <button type="button" class="btn btn-default" id="st-refresh-btn"><i class="fa fa-refresh"></i> {{ lang._('Refresh') }}</button>
+        <button type="button" class="btn btn-default" id="st-csv-btn" title="{{ lang._('Download the full measurement log as CSV') }}"><i class="fa fa-download"></i> {{ lang._('CSV') }}</button>
         <button type="button" class="btn btn-primary" id="st-test-btn"><i class="fa fa-play"></i> {{ lang._('Run test now') }}</button>
         <span id="st-test-msg" style="font-weight: bold;"></span>
         <div class="st-status">

@@ -10,9 +10,11 @@ Covers: config loading, binary detection/validation, result JSON parsing,
 single-test execution under flock, and the SQLite metrics store.
 """
 
+import csv
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
+import io
 import json
 import os
 import re
@@ -346,6 +348,27 @@ def request_file_path(cmd):
     controller, consumed by manage.py — payload transport that avoids
     configd's single-%s parameter mismatch and 4KB socket limit)."""
     return os.path.join(STATE_DIR, f"request_{_safe_cmd(cmd)}.json")
+
+
+def export_csv_path():
+    """Path of the CSV export file written by `manage.py export` and streamed
+    to the browser by the PHP exportAction (never via configd stdout — 4KB
+    truncation)."""
+    return os.path.join(STATE_DIR, "export.csv")
+
+
+def write_export_csv(conn, since=0, until=0):
+    """Write the full metrics log as CSV to export_csv_path() (mode 0600,
+    atomic tmp+rename). Returns (path, row_count, byte_count)."""
+    text, count = export_csv(conn, since=since, until=until)
+    path = export_csv_path()
+    os.makedirs(STATE_DIR, mode=0o755, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return path, count, os.path.getsize(path)
 
 
 def _safe_cmd(cmd):
@@ -885,6 +908,35 @@ LAST_FIELDS = (
     "ts", "ts_iso", "download_mbps", "upload_mbps", "latency_ms", "jitter_ms",
     "packet_loss_pct", "ping_avg_ms", "ping_loss_pct", "server_name", "server_id", "isp",
 )
+
+
+def export_csv(conn, since=0, until=0):
+    """Export the full measurement log as RFC 4180 CSV (header row included).
+
+    Columns: id + QUERY_COLUMNS (the raw JSON blob never leaves the DB).
+    Ordered by ts ASC, id ASC so the file reads chronologically.
+    NULL values become empty fields. Returns (csv_text, row_count).
+    """
+    clauses = []
+    params = []
+    if since:
+        clauses.append("ts >= ?")
+        params.append(int(since))
+    if until:
+        clauses.append("ts <= ?")
+        params.append(int(until))
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+
+    cols = ["id"] + list(QUERY_COLUMNS)
+    sql = f"SELECT {','.join(cols)} FROM metrics{where} ORDER BY ts ASC, id ASC"
+    buf = io.StringIO()
+    writer = csv.writer(buf)  # default lineterminator \r\n (RFC 4180 / Excel)
+    writer.writerow(cols)
+    count = 0
+    for row in conn.execute(sql, params):
+        writer.writerow(["" if row[c] is None else row[c] for c in cols])
+        count += 1
+    return buf.getvalue(), count
 
 
 def stats(conn, schedule=None):

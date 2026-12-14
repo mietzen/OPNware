@@ -104,7 +104,7 @@ def test_package_structure_and_xml_valid():
     assert cfg["plugin"]["opnsense_version"] == "26.7"
     assert cfg["pkg_manifest"]["name"] == "speedtest"
     assert cfg["pkg_manifest"]["origin"] == "opnware/os-speedtest"
-    assert cfg["pkg_manifest"]["version"] == "0.2.7"
+    assert cfg["pkg_manifest"]["version"] == "0.2.8"
     deps = cfg["pkg_manifest"]["deps"]
     assert deps["speedtest-go"]["origin"] == "opnware/speedtest-go"
     assert deps["speedtest-go"]["version"] == ">=1.8.3"
@@ -238,7 +238,7 @@ def test_actions_conf_has_no_parameters_at_all():
     conf = (SRC_DIR / "opnsense" / "service" / "conf" / "actions.d" / "actions_speedtest.conf").read_text()
     assert "parameters:" not in conf, "no action may declare parameters: anymore (single-%s mismatch bug)"
 
-    for cmd in ("start", "stop", "restart", "reload", "status", "query", "stats", "prune", "test-now"):
+    for cmd in ("start", "stop", "restart", "reload", "status", "query", "export", "stats", "prune", "test-now"):
         assert re.search(rf"(?m)^\[{cmd}\]$", conf), f"missing [{cmd}] action"
     assert "onestatus; exit 0" in conf
     assert "/usr/sbin/service speedtest" in conf
@@ -431,6 +431,109 @@ def test_result_path_sanitizes_command():
     assert core.result_path("test-now").endswith("/test-now_result.json")
     with pytest.raises(ValueError):
         core.result_path("../evil")
+
+
+def test_export_csv_full_log(tmp_path):
+    import csv as csv_mod
+    import io as io_mod
+
+    db_file = str(tmp_path / "metrics.db")
+    conn = core.db_connect(db_file)
+    now = int(time.time())
+
+    r1 = core.parse_speedtest_json(SAMPLE_V183)
+    r1["ts"] = now - 7200
+    r1["ts_iso"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r1["ts"]))
+    r1["server_name"] = 'Bad, Oldesloe "HQ"'  # needs CSV quoting
+    r1["ping_loss_pct"] = None  # NULL -> empty field
+    core.insert_row(conn, r1)
+
+    r2 = core.parse_speedtest_json(SAMPLE_NO_LOSS)
+    r2["ts"] = now - 100
+    r2["ts_iso"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r2["ts"]))
+    core.insert_row(conn, r2)
+
+    text, count = core.export_csv(conn)
+    assert count == 2
+
+    rows = list(csv_mod.reader(io_mod.StringIO(text)))
+    header = rows[0]
+    assert header[0] == "id"
+    assert "raw" not in header  # raw JSON blob never exported
+    assert "ping_loss_pct" in header and "download_mbps" in header
+    assert len(rows) == 3  # header + 2 data rows
+
+    # chronological order (ts ASC), oldest first
+    ts_idx = header.index("ts")
+    assert int(rows[1][ts_idx]) == now - 7200
+    assert int(rows[2][ts_idx]) == now - 100
+
+    # comma/quote in server name survived the round trip
+    name_idx = header.index("server_name")
+    assert rows[1][name_idx] == 'Bad, Oldesloe "HQ"'
+    # NULL ping loss -> empty field, not the string "None"
+    loss_idx = header.index("ping_loss_pct")
+    assert rows[1][loss_idx] == ""
+
+    # since/until filter
+    text2, count2 = core.export_csv(conn, since=now - 5000)
+    assert count2 == 1
+    assert "Bad, Oldesloe" not in text2
+
+    conn.close()
+
+
+def test_manage_export_writes_csv_and_result(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+
+    conn = core.db_connect()
+    now = int(time.time())
+    for offset in (200, 100):
+        r = core.parse_speedtest_json(SAMPLE_V183)
+        r["ts"] = now - offset
+        core.insert_row(conn, r)
+    conn.close()
+
+    st_manage._cmd_export(["--since", "0", "--until", "0"])
+
+    csv_file = tmp_path / "export.csv"
+    assert csv_file.exists()
+    assert oct(csv_file.stat().st_mode & 0o777) == "0o600"
+    content = csv_file.read_text()
+    assert content.splitlines()[0].startswith("id,ts,ts_iso,")
+    assert len(content.splitlines()) == 3  # header + 2 rows
+
+    res_file = tmp_path / "export_result.json"
+    assert res_file.exists()
+    assert oct(res_file.stat().st_mode & 0o777) == "0o600"
+    data = json.loads(res_file.read_text())
+    assert data["cmd"] == "export"
+    assert data["status"] == "ok"
+    assert data["rows"] == 2
+    assert data["bytes"] == csv_file.stat().st_size
+    assert data["path"] == str(csv_file)
+
+
+def test_manage_export_rejects_bad_params(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(core, "DB_PATH", str(tmp_path / "metrics.db"))
+    with pytest.raises(ValueError, match="since"):
+        st_manage._cmd_export(["--since", "abc"])
+
+
+def test_export_endpoint_seams():
+    php = (SRC_DIR / "opnsense" / "mvc" / "app" / "controllers" / "OPNsense" / "Speedtest" / "Api" / "MetricsController.php").read_text()
+    assert "function exportAction" in php
+    assert "runAction('export')" in php
+    assert "text/csv" in php
+    assert "Content-Disposition" in php
+    # path from the result payload must be validated before reading the file
+    assert "STATE_DIR . '/export.csv'" in php
+
+    volt = (SRC_DIR / "opnsense" / "mvc" / "app" / "views" / "OPNsense" / "Speedtest" / "index.volt").read_text()
+    assert 'id="st-csv-btn"' in volt
+    assert "/api/speedtest/metrics/export" in volt
 
 
 # ---------------------------------------------------------------------------
