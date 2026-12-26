@@ -33,28 +33,42 @@ def _emit(payload, cmd=None):
     if _CURRENT_REQUEST_ID is not None:
         payload["request_id"] = _CURRENT_REQUEST_ID
     os.makedirs(core.STATE_DIR, mode=0o755, exist_ok=True)
-    tmp = f"{core.STATUS_FILE}.{os.getpid()}.tmp"
+    try:
+        path = core.status_path(_CURRENT_REQUEST_ID)
+    except ValueError:
+        path = core.STATUS_FILE
+    tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(payload, fh)
     os.chmod(tmp, 0o600)
-    os.replace(tmp, core.STATUS_FILE)
+    os.replace(tmp, path)
     print(json.dumps(payload))
 
 
 def _load_request(cmd, arg=None):
-    """Read the staged per-command request JSON payload.
+    """Read the staged request JSON payload for this invocation.
 
-    The CLI argv slot is kept for compatibility but intentionally ignored:
-    payloads travel via staged files so configd's 4KB socket message limit can
-    never truncate them and secrets never reach configd params/logs.
+    arg is the request id the PHP controller staged into the payload and
+    passed to manage.py as the action's single configd parameter (see
+    actions_logwatch.conf). It selects the per-request file
+    request_<cmd>_<id>.json, so overlapping invocations of the same command
+    (log viewer poll every 3s + user filter change) can never overwrite or
+    consume each other's payload. With an empty arg (manual CLI runs) the
+    legacy shared request_<cmd>.json path is used.
     Returns the payload dict, or None after emitting status:error.
     """
     global _CURRENT_REQUEST_ID
+    rid = str(arg or "").strip().lower()
     try:
-        path = core.request_path(cmd)
+        path = core.request_path(cmd, rid or None)
     except ValueError as exc:
         _emit({"status": "error", "message": str(exc)}, cmd)
         return None
+    if rid:
+        # Attribute errors emitted before the payload is read to this very
+        # request, so the controller surfaces the real message instead of
+        # 'stale or invalid configd response'.
+        _CURRENT_REQUEST_ID = rid
 
     try:
         with open(path, "r", encoding="utf-8") as fh:
