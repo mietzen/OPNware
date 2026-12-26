@@ -328,3 +328,212 @@ def test_logwatch_daemon_syslog_conf_matches_bracketed_levels():
     assert re.search(warn_rx, warn_msg)
     assert re.search(err_rx, err_msg)
     assert re.search(err_rx, tb_msg)
+
+
+def test_request_and_status_paths_are_namespaced(monkeypatch):
+    monkeypatch.setattr(core, "STATE_DIR", "/tmp/lw-state")
+    assert core.request_path("query") == "/tmp/lw-state/request_query.json"
+    assert core.status_path() == "/tmp/lw-state/manage_status.json"
+
+    # Per-request files keep overlapping invocations of the same command apart.
+    assert core.request_path("Query", "11AA22BB") == "/tmp/lw-state/request_query_11aa22bb.json"
+    assert core.status_path("11aa22bb") == "/tmp/lw-state/manage_status_11aa22bb.json"
+
+    for bad in ("../etc", "with space", "not-hex", "a" * 65):
+        with pytest.raises(ValueError):
+            core.request_path("query", bad)
+        with pytest.raises(ValueError):
+            core.status_path(bad)
+
+    # A command name that sanitizes to nothing is rejected.
+    with pytest.raises(ValueError):
+        core.request_path("!!!")
+
+
+def test_overlapping_staged_requests_do_not_clobber_each_other(tmp_path, monkeypatch, capsys):
+    """Two concurrent 'query' invocations (3s poll + user filter change) must
+    each consume their own staged payload, never 'Missing or unreadable staged
+    request for query'."""
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(ly_manage, "_CURRENT_REQUEST_ID", None)
+    rid1, rid2 = "11aa22bb", "33cc44dd"
+    for rid, limit in ((rid1, 10), (rid2, 20)):
+        (tmp_path / f"request_query_{rid}.json").write_text(
+            f'{{"request_id": "{rid}", "limit": {limit}}}'
+        )
+
+    p1 = ly_manage._load_request("query", rid1)
+    assert p1 == {"request_id": rid1, "limit": 10}
+    assert not (tmp_path / f"request_query_{rid1}.json").exists()
+    assert (tmp_path / f"request_query_{rid2}.json").exists()
+
+    p2 = ly_manage._load_request("query", rid2)
+    assert p2 == {"request_id": rid2, "limit": 20}
+    assert not (tmp_path / f"request_query_{rid2}.json").exists()
+    assert "Missing or unreadable" not in capsys.readouterr().out
+
+
+def test_missing_staged_request_error_carries_request_id(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(ly_manage, "_CURRENT_REQUEST_ID", None)
+    rid = "aabbccdd"
+
+    assert ly_manage._load_request("query", rid) is None
+
+    result_file = tmp_path / f"manage_status_{rid}.json"
+    assert result_file.exists()
+    payload = yaml.safe_load(result_file.read_text())
+    assert payload["status"] == "error"
+    assert payload["request_id"] == rid
+    assert "Missing or unreadable staged request for 'query'" in payload["message"]
+    # Never falls back to the shared status file the controller would not read.
+    assert not (tmp_path / "manage_status.json").exists()
+
+
+def test_direct_script_invocation_legacy_request_path_supported(tmp_path, monkeypatch):
+    """An empty arg (only reachable by invoking manage.py directly, configd
+    requires the %s parameter) keeps the shared request_<cmd>.json path."""
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(ly_manage, "_CURRENT_REQUEST_ID", None)
+    (tmp_path / "request_query.json").write_text('{"request_id": "9999aaaa", "limit": 5}')
+
+    params = ly_manage._load_request("query", "")
+    assert params == {"request_id": "9999aaaa", "limit": 5}
+    assert not (tmp_path / "request_query.json").exists()
+
+
+def test_successful_load_emits_per_request_result_file(tmp_path, monkeypatch, capsys):
+    """The happy path must write manage_status_<rid>.json carrying the request
+    id (the controller rejects anything else as a stale response)."""
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(ly_manage, "_CURRENT_REQUEST_ID", None)
+    monkeypatch.setattr(ly_manage, "_CURRENT_CMD", "query")
+    rid = "0a1b2c3d"
+    (tmp_path / f"request_query_{rid}.json").write_text(
+        f'{{"request_id": "{rid}", "limit": 7}}'
+    )
+
+    assert ly_manage._load_request("query", rid) is not None
+    ly_manage._emit({"status": "ok", "rows": []})
+
+    result_file = tmp_path / f"manage_status_{rid}.json"
+    assert result_file.exists()
+    payload = yaml.safe_load(result_file.read_text())
+    assert payload["status"] == "ok"
+    assert payload["request_id"] == rid
+    assert payload["cmd"] == "query"
+    # the shared result file must stay untouched — it belongs to 'setup'
+    assert not (tmp_path / "manage_status.json").exists()
+
+
+def test_payloadless_command_binds_request_id(tmp_path, monkeypatch, capsys):
+    """stats / clear-logs etc. stage no payload but still echo the nonce PHP
+    passed, so their result file is per request."""
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(ly_manage, "_CURRENT_REQUEST_ID", None)
+    monkeypatch.setattr(ly_manage, "_CURRENT_CMD", "stats")
+    rid = "55ee66ff"
+
+    ly_manage._bind_request_id(rid)
+    ly_manage._emit({"status": "ok"})
+
+    payload = yaml.safe_load((tmp_path / f"manage_status_{rid}.json").read_text())
+    assert payload["request_id"] == rid
+    assert not (tmp_path / "manage_status.json").exists()
+
+    # garbage ids are ignored, never used as a filename
+    monkeypatch.setattr(ly_manage, "_CURRENT_REQUEST_ID", None)
+    ly_manage._bind_request_id("../../etc/passwd")
+    assert ly_manage._CURRENT_REQUEST_ID is None
+
+
+LOGWATCH_ACTIONS_CONF = (
+    SRC_DIR / "opnsense" / "service" / "conf" / "actions.d" / "actions_logwatch.conf"
+)
+LOGWATCH_PHP_BASE = (
+    SRC_DIR
+    / "opnsense"
+    / "mvc"
+    / "app"
+    / "controllers"
+    / "OPNsense"
+    / "Logwatch"
+    / "Api"
+    / "LogwatchApiControllerBase.php"
+)
+
+
+def _parse_actions_conf():
+    sections = {}
+    current = None
+    for line in LOGWATCH_ACTIONS_CONF.read_text().splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped[1:-1]
+            sections[current] = {}
+            continue
+        if current and ":" in line and not stripped.startswith("#"):
+            key, val = line.split(":", 1)
+            sections[current][key.strip()] = val.strip()
+    return sections
+
+
+def _controller_run_action_commands():
+    """Every command the API controllers hand to runAction()."""
+    ctrl_dir = (
+        SRC_DIR
+        / "opnsense"
+        / "mvc"
+        / "app"
+        / "controllers"
+        / "OPNsense"
+        / "Logwatch"
+        / "Api"
+    )
+    cmds = set()
+    for php in ctrl_dir.glob("*.php"):
+        text = php.read_text()
+        # only literal first arguments are visible to this seam — a dynamic
+        # runAction($var) would shrink the set silently, so fail loudly.
+        assert "runAction($" not in text, php.name
+        cmds.update(re.findall(r"runAction\('([\w-]+)'", text))
+    return cmds
+
+
+def test_actions_conf_parameterizes_exactly_the_controller_commands():
+    """runAction always passes a request id, so every action it invokes must
+    declare `parameters:%s` — otherwise configd fails the call with
+    'Parameter mismatch'. Service actions (start/status/setup/...) are invoked
+    with configdRun and must stay parameterless."""
+    sections = _parse_actions_conf()
+    controller_cmds = _controller_run_action_commands()
+    assert controller_cmds, "no runAction() calls found — seam test is blind"
+
+    parameterized = {n for n, b in sections.items() if b.get("parameters") == "%s"}
+    assert parameterized == controller_cmds
+    for name in controller_cmds:
+        assert "manage.py" in sections[name]["command"], name
+
+    # configd supports exactly one %s placeholder per action
+    for name, body in sections.items():
+        raw = body.get("parameters", "")
+        assert raw.count("%s") <= 1, name
+
+    # setup/status/start/stop/restart/reload are called without params
+    for name in ("setup", "status", "start", "stop", "restart", "reload"):
+        assert "parameters" not in sections[name], name
+
+
+def test_controller_stages_per_request_file_and_passes_nonce():
+    php = LOGWATCH_PHP_BASE.read_text()
+    assert "'/request_' . $cmd . '_' . $requestId . '.json'" in php
+    assert "function resultFile(" in php
+    assert "function sweepStaleStagedFiles(" in php
+    assert '$backend->configdpRun("logwatch {$cmd}", [$requestId]);' in php
+    # every runAction must send a request id: payload-less commands generate one
+    assert "bin2hex(random_bytes(8))" in php
+    assert "configdRun(\"logwatch {$cmd}\")" not in php
+    # Result files are per-request, validated against the nonce and cleaned up
+    assert "'/manage_status_' . $requestId . '.json'" in php
+    assert "($result['request_id'] ?? null) === $requestId" in php
+    assert "@unlink($resultFile)" in php
