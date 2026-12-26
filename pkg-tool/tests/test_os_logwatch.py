@@ -390,7 +390,9 @@ def test_missing_staged_request_error_carries_request_id(tmp_path, monkeypatch, 
     assert not (tmp_path / "manage_status.json").exists()
 
 
-def test_legacy_cli_request_path_still_supported(tmp_path, monkeypatch):
+def test_direct_script_invocation_legacy_request_path_supported(tmp_path, monkeypatch):
+    """An empty arg (only reachable by invoking manage.py directly, configd
+    requires the %s parameter) keeps the shared request_<cmd>.json path."""
     monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
     monkeypatch.setattr(ly_manage, "_CURRENT_REQUEST_ID", None)
     (tmp_path / "request_query.json").write_text('{"request_id": "9999aaaa", "limit": 5}')
@@ -398,6 +400,51 @@ def test_legacy_cli_request_path_still_supported(tmp_path, monkeypatch):
     params = ly_manage._load_request("query", "")
     assert params == {"request_id": "9999aaaa", "limit": 5}
     assert not (tmp_path / "request_query.json").exists()
+
+
+def test_successful_load_emits_per_request_result_file(tmp_path, monkeypatch, capsys):
+    """The happy path must write manage_status_<rid>.json carrying the request
+    id (the controller rejects anything else as a stale response)."""
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(ly_manage, "_CURRENT_REQUEST_ID", None)
+    monkeypatch.setattr(ly_manage, "_CURRENT_CMD", "query")
+    rid = "0a1b2c3d"
+    (tmp_path / f"request_query_{rid}.json").write_text(
+        f'{{"request_id": "{rid}", "limit": 7}}'
+    )
+
+    assert ly_manage._load_request("query", rid) is not None
+    ly_manage._emit({"status": "ok", "rows": []})
+
+    result_file = tmp_path / f"manage_status_{rid}.json"
+    assert result_file.exists()
+    payload = yaml.safe_load(result_file.read_text())
+    assert payload["status"] == "ok"
+    assert payload["request_id"] == rid
+    assert payload["cmd"] == "query"
+    # the shared result file must stay untouched — it belongs to 'setup'
+    assert not (tmp_path / "manage_status.json").exists()
+
+
+def test_payloadless_command_binds_request_id(tmp_path, monkeypatch, capsys):
+    """stats / clear-logs etc. stage no payload but still echo the nonce PHP
+    passed, so their result file is per request."""
+    monkeypatch.setattr(core, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(ly_manage, "_CURRENT_REQUEST_ID", None)
+    monkeypatch.setattr(ly_manage, "_CURRENT_CMD", "stats")
+    rid = "55ee66ff"
+
+    ly_manage._bind_request_id(rid)
+    ly_manage._emit({"status": "ok"})
+
+    payload = yaml.safe_load((tmp_path / f"manage_status_{rid}.json").read_text())
+    assert payload["request_id"] == rid
+    assert not (tmp_path / "manage_status.json").exists()
+
+    # garbage ids are ignored, never used as a filename
+    monkeypatch.setattr(ly_manage, "_CURRENT_REQUEST_ID", None)
+    ly_manage._bind_request_id("../../etc/passwd")
+    assert ly_manage._CURRENT_REQUEST_ID is None
 
 
 LOGWATCH_ACTIONS_CONF = (
@@ -431,18 +478,46 @@ def _parse_actions_conf():
     return sections
 
 
-def test_actions_conf_passes_request_id_as_single_parameter():
+def _controller_run_action_commands():
+    """Every command the API controllers hand to runAction()."""
+    ctrl_dir = (
+        SRC_DIR
+        / "opnsense"
+        / "mvc"
+        / "app"
+        / "controllers"
+        / "OPNsense"
+        / "Logwatch"
+        / "Api"
+    )
+    cmds = set()
+    for php in ctrl_dir.glob("*.php"):
+        cmds.update(re.findall(r"runAction\('([\w-]+)'", php.read_text()))
+    return cmds
+
+
+def test_actions_conf_parameterizes_exactly_the_controller_commands():
+    """runAction always passes a request id, so every action it invokes must
+    declare `parameters:%s` — otherwise configd fails the call with
+    'Parameter mismatch'. Service actions (start/status/setup/...) are invoked
+    with configdRun and must stay parameterless."""
     sections = _parse_actions_conf()
-    payload_cmds = {"query", "filters", "add-ignore", "reset-cooldown", "test-smtp"}
-    for name in payload_cmds:
-        assert name in sections, f"missing action section {name}"
-        assert sections[name].get("parameters") == "%s", name
+    controller_cmds = _controller_run_action_commands()
+    assert controller_cmds, "no runAction() calls found — seam test is blind"
+
+    parameterized = {n for n, b in sections.items() if b.get("parameters") == "%s"}
+    assert parameterized == controller_cmds
+    for name in controller_cmds:
+        assert "manage.py" in sections[name]["command"], name
+
+    # configd supports exactly one %s placeholder per action
     for name, body in sections.items():
-        if name in payload_cmds:
-            continue
-        # configd raises 'Parameter mismatch' when a param is given to an
-        # action without a parameters template.
-        assert "parameters" not in body, name
+        raw = body.get("parameters", "")
+        assert raw.count("%s") <= 1, name
+
+    # setup/status/start/stop/restart/reload are called without params
+    for name in ("setup", "status", "start", "stop", "restart", "reload"):
+        assert "parameters" not in sections[name], name
 
 
 def test_controller_stages_per_request_file_and_passes_nonce():
@@ -450,7 +525,11 @@ def test_controller_stages_per_request_file_and_passes_nonce():
     assert "'/request_' . $cmd . '_' . $requestId . '.json'" in php
     assert "function resultFile(" in php
     assert "function sweepStaleStagedFiles(" in php
-    assert 'configdpRun("logwatch {$cmd}", [$requestId])' in php
-    # Result files are per-request and cleaned up after the read.
-    assert "manage_status_" in php
-    assert "@unlink($fallbackPath)" in php or "unlink($resultFile)" in php
+    assert '$backend->configdpRun("logwatch {$cmd}", [$requestId]);' in php
+    # every runAction must send a request id: payload-less commands generate one
+    assert "bin2hex(random_bytes(8))" in php
+    assert "configdRun(\"logwatch {$cmd}\")" not in php
+    # Result files are per-request, validated against the nonce and cleaned up
+    assert "'/manage_status_' . $requestId . '.json'" in php
+    assert "($result['request_id'] ?? null) === $requestId" in php
+    assert "@unlink($resultFile)" in php

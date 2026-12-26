@@ -27,6 +27,19 @@ _CURRENT_CMD = ""
 _CURRENT_REQUEST_ID = None
 
 
+def _bind_request_id(arg):
+    """Bind a payload-less invocation to its request id.
+
+    stats / rules-validate / alert-state / clear-logs stage no payload, but
+    PHP still passes a nonce so the result file is per request
+    (manage_status_<id>.json) and cannot be clobbered by an overlapping call.
+    """
+    global _CURRENT_REQUEST_ID
+    rid = str(arg or "").strip().lower()
+    if rid and core.RE_REQUEST_ID.match(rid):
+        _CURRENT_REQUEST_ID = rid
+
+
 def _emit(payload, cmd=None):
     payload = dict(payload)
     payload["cmd"] = cmd if cmd is not None else _CURRENT_CMD
@@ -48,13 +61,16 @@ def _emit(payload, cmd=None):
 def _load_request(cmd, arg=None):
     """Read the staged request JSON payload for this invocation.
 
-    arg is the request id the PHP controller staged into the payload and
+    arg is the request id the PHP controller embedded in the payload and
     passed to manage.py as the action's single configd parameter (see
     actions_logwatch.conf). It selects the per-request file
     request_<cmd>_<id>.json, so overlapping invocations of the same command
     (log viewer poll every 3s + user filter change) can never overwrite or
-    consume each other's payload. With an empty arg (manual CLI runs) the
-    legacy shared request_<cmd>.json path is used.
+    consume each other's payload.
+    With an empty arg the shared request_<cmd>.json path is used. Note that
+    configd requires exactly one parameter for the %s template in
+    actions_logwatch.conf, so an empty arg is only reachable by invoking this
+    script directly (python3 manage.py query), not through `configctl`.
     Returns the payload dict, or None after emitting status:error.
     """
     global _CURRENT_REQUEST_ID
@@ -532,18 +548,22 @@ def main():
         elif cmd == "filters":
             _cmd_filters(arg)
         elif cmd == "stats":
+            _bind_request_id(arg)
             _cmd_stats()
         elif cmd == "rules-validate":
+            _bind_request_id(arg)
             _cmd_rules_validate()
         elif cmd == "add-ignore":
             _cmd_add_ignore(arg)
         elif cmd == "alert-state":
+            _bind_request_id(arg)
             _cmd_alert_state()
         elif cmd == "reset-cooldown":
             _cmd_reset_cooldown(arg)
         elif cmd == "test-smtp":
             _cmd_test_smtp(arg)
         elif cmd == "clear-logs":
+            _bind_request_id(arg)
             _cmd_clear_logs()
         elif cmd == "setup":
             _cmd_setup(no_reload=("--no-reload" in sys.argv[2:]))

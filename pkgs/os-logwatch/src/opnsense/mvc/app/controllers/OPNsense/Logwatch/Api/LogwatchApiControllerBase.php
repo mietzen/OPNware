@@ -154,15 +154,21 @@ abstract class LogwatchApiControllerBase extends ApiControllerBase
                     'message' => gettext('Cannot stage request payload for configd'),
                 ];
             }
+        } else {
+            // Payload-less actions (stats, rules-validate, alert-state,
+            // clear-logs) get a request id too: their result file is then
+            // per-request as well, so overlapping calls (e.g. the dashboard
+            // stats poll while clearing logs) cannot consume each other's
+            // manage_status.json fallback payload.
+            $requestId = bin2hex(random_bytes(8));
         }
 
         // Pass the request id as the action's SINGLE parameter. configd action
         // templates accept exactly one %s placeholder; passing more parameters
         // than placeholders raises TypeError('Parameter mismatch') and the
-        // command never runs.
-        $response = $requestId !== null
-            ? $backend->configdpRun("logwatch {$cmd}", [$requestId])
-            : $backend->configdRun("logwatch {$cmd}");
+        // command never runs. Every action runAction invokes declares
+        // `parameters:%s` in actions_logwatch.conf.
+        $response = $backend->configdpRun("logwatch {$cmd}", [$requestId]);
 
         $resultFile = self::resultFile($requestId);
         $result = json_decode((string)$response, true);
@@ -172,14 +178,14 @@ abstract class LogwatchApiControllerBase extends ApiControllerBase
                 $result = $fileData;
             }
         }
-        if ($requestId !== null && is_file($resultFile)) {
+        if (is_file($resultFile)) {
             // per-request fallback payload consumed — remove it (may carry
             // secrets, e.g. SMTP settings echoed back in test-smtp)
             @unlink($resultFile);
         }
 
         if (is_array($result) && ($result['cmd'] ?? null) === $cmd
-            && ($requestId === null || ($result['request_id'] ?? null) === $requestId)) {
+            && ($result['request_id'] ?? null) === $requestId) {
             return $result;
         }
 
