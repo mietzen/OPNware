@@ -492,7 +492,11 @@ def _controller_run_action_commands():
     )
     cmds = set()
     for php in ctrl_dir.glob("*.php"):
-        cmds.update(re.findall(r"runAction\('([\w-]+)'", php.read_text()))
+        text = php.read_text()
+        # only literal first arguments are visible to this seam — a dynamic
+        # runAction($var) would shrink the set silently, so fail loudly.
+        assert "runAction($" not in text, php.name
+        cmds.update(re.findall(r"runAction\('([\w-]+)'", text))
     return cmds
 
 

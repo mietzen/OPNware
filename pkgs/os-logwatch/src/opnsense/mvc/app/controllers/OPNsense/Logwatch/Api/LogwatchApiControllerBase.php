@@ -111,16 +111,14 @@ abstract class LogwatchApiControllerBase extends ApiControllerBase
     }
 
     /**
-     * Fallback result file for a request: per-request when a request id was
-     * staged (manage_status_<id>.json), the shared manage_status.json for
-     * payload-less commands (e.g. setup).
+     * Fallback result file for a request: manage_status_<id>.json. Every
+     * runAction() invocation — payload or not — carries a request id, so the
+     * shared manage_status.json stays reserved for 'setup', which is invoked
+     * directly via configdRun and never goes through runAction().
      */
-    private static function resultFile(?string $requestId): string
+    private static function resultFile(string $requestId): string
     {
-        if ($requestId !== null && preg_match('/^[0-9a-f]{8,64}$/', $requestId)) {
-            return self::STATE_DIR . '/manage_status_' . $requestId . '.json';
-        }
-        return self::STATUS_FILE;
+        return self::STATE_DIR . '/manage_status_' . $requestId . '.json';
     }
 
     /**
