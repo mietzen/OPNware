@@ -38,7 +38,7 @@ never deploy from a local build.
    and exercise the change end-to-end before merging.
 4. **PR**: open a PR (gh CLI) from the branch to `main`; CI runs the build
    matrix + assembly check on the PR. Iterate until green.
-5. **AI review**: before merging, run the `/code-review` skill on the branch.
+5. **AI review**: before merging, have a subagent review the branch.
    Address blocking findings with follow-up commits on the
    branch; re-run CI until green. Final review of implemented issues
 6. **Merge**: merge the PR to `main` only after CI is green AND the AI review
